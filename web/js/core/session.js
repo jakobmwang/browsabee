@@ -1,11 +1,11 @@
 // @ts-check
 /**
- * What one open session looks like: built from its saved turns, then changed in place while this browser writes the
- * next turn (the reply streaming in, the tools running). No DOM and no network: the views draw this, the session
- * (runtime/session.js) feeds it.
+ * The view state of one open session. It is built from the session's saved turns and then updated in place while this
+ * browser runs the next turn (the reply streaming in, the tools running). It uses no DOM and no network; the views
+ * render it, and ui/app.js updates it.
  *
- * Streaming pieces arrive many times a second, so applyEvent changes the state in place and says whether
- * anything visible changed; the views redraw on the next animation frame.
+ * Streaming chunks arrive many times a second, so applyEvent updates the state in place and returns whether anything
+ * visible changed; the views redraw on the next animation frame.
  *
  * @typedef {import("./protocol.js").Session} Session
  * @typedef {import("./protocol.js").Turn} Turn
@@ -15,14 +15,16 @@
  *            result: {content: string, isError: boolean, display?: unknown,
  *                     images?: import("./protocol.js").ImageRef[]} | null,
  *            phase?: "queued" | "running" | "stopped", received?: number, started?: number}} ToolView
- *   phase: where this browser is with running the call (until its result is there)
+ *   phase: the state of the call in this browser (until its result arrives)
  * @typedef {{kind: "user", id: string, text: string, files: import("./protocol.js").AttachedFile[],
  *            images: import("./protocol.js").ImageRef[]}} UserMessage
  * @typedef {{kind: "compaction", id: string, summary: string, tokensBefore: number, auto: boolean}} CompactionMessage
+ * @typedef {{kind: "clear", id: string}} ClearMessage   where the context was cleared
  * @typedef {{kind: "assistant", id: string, text: string, thinking: string, tools: ToolView[],
- *            status: "complete" | "cancelled" | "writing"}} AssistantMessage
- * @typedef {{kind: "note", id: string, text: string, label?: string}} NoteMessage   what the agent was told
- * @typedef {UserMessage | AssistantMessage | CompactionMessage | NoteMessage} Message
+ *            status: "complete" | "cancelled" | "writing", at?: number}} AssistantMessage
+ *   at: when the step ended (ms since the Unix epoch), from its stats; absent for a step saved without stats
+ * @typedef {{kind: "note", id: string, text: string, label?: string}} NoteMessage   an [Environment] note for the model
+ * @typedef {UserMessage | AssistantMessage | CompactionMessage | ClearMessage | NoteMessage} Message
  * @typedef {{kind: "failed" | "interrupted" | "stopped" | "unfinished", code: string, message: string,
  *            retryable: boolean, answer?: string}} Outcome
  * @typedef {{
@@ -34,22 +36,22 @@
  *   run: {live: AssistantMessage} | null,
  *   outcome: Outcome | null,
  * }} SessionState
- *   items: every saved item, turn after turn; length: the saved transcript's length (the next save names it);
- *   unsaved: turns written here that could not be saved (the session changed elsewhere), shown after the session;
- *   run: the model step being written
+ *   items: every saved item, in turn order; length: the saved transcript's length (the next save names it);
+ *   unsaved: messages of turns run in this browser that could not be saved (the session changed elsewhere), shown
+ *   after the session's messages; run: the model step in progress
  */
 
-export const PREVIEW_CHARS = 2048; // a tool call's arguments as they stream, shown as plain text, cut here
+export const PREVIEW_CHARS = 2048; // limit for a tool call's arguments shown as plain text while they stream
 
-/** @type {Outcome} stopped before the model wrote a word */
+/** @type {Outcome} stopped before the model produced any output */
 export const STOPPED_EARLY = Object.freeze({ kind: "stopped", code: "cancelled", message: "", retryable: true });
-/** @type {Outcome} the model asked for tools that have not run (Continue runs them) */
+/** @type {Outcome} the model requested tool calls that have not run (Continue runs them) */
 export const TOOLS_STOPPED = Object.freeze({ kind: "stopped", code: "tools", message: "", retryable: true });
 
 /**
  * @param {Session} session
  * @param {Turn[]} turns
- * @param {number} length the transcript's length these turns came to
+ * @param {number} length the transcript's length including these turns
  * @returns {SessionState}
  */
 export function fromTranscript(session, turns, length) {
@@ -59,7 +61,8 @@ export function fromTranscript(session, turns, length) {
 }
 
 /**
- * How the last saved turn ended, if not with an answer: what the session then says, and offers.
+ * How the last saved turn ended, if it did not end with a reply. The outcome determines the message the session view
+ * shows and the action it offers.
  * @param {Turn | undefined} turn
  * @returns {Outcome | null}
  */
@@ -76,8 +79,8 @@ export function outcomeOf(turn) {
 }
 
 /**
- * Saved items as messages: tool results are shown with the call they answer; a note made for the person's message
- * before it stands before that message, where the model gets it (core/openai.js).
+ * Saved items as messages. Tool results are shown with the call they belong to. A note created for the preceding user
+ * message is placed before that message, where the model receives it (core/openai.js).
  * @param {Item[]} items
  * @returns {Message[]}
  */
@@ -96,6 +99,8 @@ export function messagesOf(items) {
     } else if (item.type === "compaction") {
       messages.push({ kind: "compaction", id: item.id, summary: item.summary, tokensBefore: item.tokens_before ?? 0,
         auto: Boolean(item.auto) });
+    } else if (item.type === "clear") {
+      messages.push({ kind: "clear", id: item.id });
     } else if (item.type === "assistant") {
       messages.push(assistantMessage(item, calls));
     } else if (item.type === "tool_result") {
@@ -119,17 +124,20 @@ function assistantMessage(item, calls = new Map()) {
     calls.set(call.id, view);
     return view;
   });
-  return { kind: "assistant", id: item.id, text: item.text, thinking: item.thinking || "", tools, status: item.status };
+  const ended = Number(item.stats?.at) + (Number(item.stats?.ms) || 0);
+  const at = Number.isFinite(new Date(ended).getTime()) ? ended : undefined; // only a timestamp that is a valid Date
+  return { kind: "assistant", id: item.id, text: item.text, thinking: item.thinking || "", tools, status: item.status,
+    ...(at === undefined ? {} : { at }) };
 }
 
-/** The model begins a step: its reply is drawn as it streams. @param {SessionState} state */
+/** Starts a model step; its reply is rendered as it streams. @param {SessionState} state */
 export function startStep(state) {
   state.run = { live: { kind: "assistant", id: "", text: "", thinking: "", tools: [], status: "writing" } };
   state.outcome = null;
 }
 
 /**
- * Apply one event of the step being written. Returns true if anything visible changed.
+ * Applies one event of the step in progress. Returns true if anything visible changed.
  * @param {SessionState} state
  * @param {ModelEvent} event
  * @returns {boolean}
@@ -152,7 +160,7 @@ export function applyEvent(state, event) {
     case "tool_call_delta": {
       const tool = live.tools.find((t) => t.id === event.call_id);
       if (!tool) return false;
-      tool.received = (tool.received ?? 0) + event.text.length; // how much has come, for the card's progress
+      tool.received = (tool.received ?? 0) + event.text.length; // characters received so far, for the card's progress
       if (tool.preview.length < PREVIEW_CHARS) tool.preview = (tool.preview + event.text).slice(0, PREVIEW_CHARS);
       return true;
     }
@@ -162,8 +170,8 @@ export function applyEvent(state, event) {
 }
 
 /**
- * The step is over: its reply becomes a message, its tool calls with what they were given. A step stopped before
- * it wrote anything leaves no message.
+ * Ends the step. Its reply becomes a message, with its tool calls and their inputs. A step stopped before it produced
+ * any output leaves no message.
  * @param {SessionState} state
  * @param {import("./protocol.js").AssistantItem} item
  */
@@ -173,7 +181,7 @@ export function endStep(state, item) {
 }
 
 /**
- * A step that failed: nothing of it is kept, and the outcome says what happened.
+ * Ends a failed step. Nothing of it is kept, and the outcome records the error.
  * @param {SessionState} state
  * @param {{code: string, message: string, retryable: boolean, answer?: string}} error
  */
@@ -184,12 +192,12 @@ export function failStep(state, error) {
 }
 
 /**
- * The user's message, shown at once.
+ * Adds the user's message, shown immediately.
  * @param {SessionState} state
  * @param {string} id
  * @param {string} text
- * @param {import("./protocol.js").AttachedFile[]} [files] what it attaches
- * @param {import("./protocol.js").ImageRef[]} [images] the images among them, as the model sees them
+ * @param {import("./protocol.js").AttachedFile[]} [files] the attached files
+ * @param {import("./protocol.js").ImageRef[]} [images] the images among them, in the form sent to the model
  */
 export function addMessage(state, id, text, files = [], images = []) {
   state.messages.push({ kind: "user", id, text, files, images });
@@ -209,12 +217,12 @@ export function pendingCalls(state) {
 }
 
 /**
- * Show where this browser is with running a call: queued, running, or finished with its result.
+ * Shows the state of a call in this browser: queued, running, or finished with its result.
  * @param {SessionState} state
  * @param {string} callId
  * @param {"queued" | "running" | "done"} phase
  * @param {{content: string, is_error?: boolean, images?: import("./protocol.js").ImageRef[]}} [result]
- * @returns {boolean} whether the call is on screen
+ * @returns {boolean} whether the call is in the last reply
  */
 export function showToolPhase(state, callId, phase, result) {
   // Only the last reply has calls to run (an earlier reply may have used the same id).
@@ -233,8 +241,8 @@ export function showToolPhase(state, callId, phase, result) {
 }
 
 /**
- * Stop pressed while tools ran: every call of the step without a result is shown stopped, and the session offers
- * Continue, which runs them.
+ * Handles Stop pressed while tools were running. Every call of the step without a result is shown as stopped, and the
+ * session view offers Continue, which runs them.
  * @param {SessionState} state
  */
 export function stopTools(state) {

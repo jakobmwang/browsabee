@@ -1,15 +1,16 @@
 // @ts-check
 /**
- * OpenAI-compatible Chat Completions, the wire format of OpenAI, vLLM, Ollama and many others: the request built
- * from a session's items, and the streamed answer read back as events (ModelEvent). No DOM and no network: the
- * runtime (runtime/model.js) sends the request through the model relay and feeds the answer's events in here.
+ * OpenAI-compatible Chat Completions, the wire format of OpenAI, vLLM, Ollama and many others. This module builds the
+ * request from a session's items and parses the streamed response into events (ModelEvent). It uses no DOM and no
+ * network; the runtime (runtime/model.js) sends the request through the model relay and passes the response's event
+ * data to this module.
  *
- * Reading the answer, piece by piece (each piece is the data of one Server-Sent Event):
- * - "content" is the answer; "reasoning" (or "reasoning_content", the older name) is the model's thinking;
- * - "tool_calls" arrive in pieces by index: the first piece of a call names it, later ones add to its arguments;
- * - a finish reason ends the step, a piece without choices may carry the usage, and "[DONE]" ends the stream;
- * - an "error" piece is a failure the API reports after its answer began.
- * A stream that ends without "[DONE]" was cut off; the caller decides what that means.
+ * Parsing the response, chunk by chunk (each chunk is the data of one Server-Sent Event):
+ * - "content" is the reply text; "reasoning" (or "reasoning_content", the older name) is the model's thinking;
+ * - "tool_calls" arrive in chunks by index; the first chunk of a call names it, later chunks append to its arguments;
+ * - a finish reason ends the step, a chunk without choices may carry the usage, and "[DONE]" ends the stream;
+ * - an "error" chunk is a failure the API reports after its response began.
+ * A stream that ends without "[DONE]" was truncated; the caller decides how to handle that.
  *
  * @typedef {import("./protocol.js").Item} Item
  * @typedef {"end" | "tool_calls" | "max_tokens" | "refusal"} FinishReason
@@ -18,16 +19,18 @@
  *   | {type: "tool_call_delta", call_id: string, text: string}
  *   | {type: "usage", input_tokens: number, output_tokens: number}
  *   | {type: "finish", reason: FinishReason}} ModelEvent
- * @typedef {{id: string, name: string, arguments: string}} RawToolCall   arguments as the model wrote them
+ * @typedef {{id: string, name: string, arguments: string}} RawToolCall   arguments as raw text from the model
  * @typedef {{text: string, thinking: string, tool_calls: RawToolCall[], finish: FinishReason | null,
  *            usage: {input_tokens: number, output_tokens: number} | null, done: boolean, api_items?: object[]}} StepResult
- *   api_items: what the Responses API sends to have back (core/responses.js): its encrypted thinking, its calls' ids
+ *   api_items: items the Responses API (core/responses.js) requires to be sent back, such as its encrypted reasoning
+ *   and its calls' ids
  */
 
 /**
- * A failure on the way to the model or back. code: api (the model's API, or the relay on the way to it, answered with
- * an error: apiError), bad_response (an answer that cannot be read), interrupted (the answer stopped coming), auth (no
- * model, or no key given). answer: what came, as it came, for the person to read (an API's whole error answer).
+ * A failure in a request to the model or in its response. code is one of: api (the model's API, or the relay in front
+ * of it, returned an error response; see apiError), bad_response (a response that cannot be parsed), interrupted (the
+ * response stopped arriving), auth (no model, or no key configured). answer is the received body unchanged, for the
+ * user to read (an API's whole error response).
  */
 export class ModelError extends Error {
   /**
@@ -49,10 +52,10 @@ const FINISH = /** @type {Record<string, FinishReason>} */ ({
   stop: "end", tool_calls: "tool_calls", function_call: "tool_calls", length: "max_tokens", content_filter: "refusal",
 });
 
-/** Model steps an image is sent in after it came; later steps get its src in its place (altText). */
+/** The number of model steps in which an image is sent after it arrived; later steps get its src instead (altText). */
 export const IMAGE_STEPS = 1;
-/** Model steps after which a long tool result, or a whole file the model wrote, is cut short in the request: the
- *  files are still there (read_file shows them as they are now), and the call can be made again. */
+/** The number of model steps after which a long tool result, or a whole file the model wrote, is truncated in the
+ *  request. The files still exist (read_file returns their current content), and the model can repeat the call. */
 export const OLD_STEPS = 6;
 const LONG = 3000; // characters
 
@@ -60,32 +63,33 @@ const LONG = 3000; // characters
  * The request for one step of a session.
  * @param {{model: string, system: string, items: Item[], tools: object[], maxTokens?: number,
  *          reasoningField?: string | null, modelId?: string, vision?: boolean, apiItems?: boolean}} input
- *   model: the name the API knows the model by; tools: OpenAI function definitions (none for a title);
- *   reasoningField: for a model that wants its earlier thinking back, the field it goes in; modelId: that
- *   model's id here, since only its own thinking goes back to it (never another model's); vision: the model
- *   reads images (without it, every image is its src); apiItems: the request goes to the Responses API
- *   (core/responses.js), and a step's api_items go back with it, to the same model only
+ *   model: the model name the API uses; tools: OpenAI function definitions (none for a title request);
+ *   reasoningField: for a model that requires its earlier thinking to be sent back, the message field for it;
+ *   modelId: the model's id in this app (an assistant item's model_id), since only a model's own thinking is sent
+ *   back to it (never another model's); vision: the model accepts images (without it, every image is replaced by its
+ *   src); apiItems: the request goes to the Responses API (core/responses.js), and a step's api_items are sent back
+ *   with it, to the same model only
  */
 export function buildRequest({ model, system, items, tools, maxTokens, reasoningField = null, modelId = "", vision = false,
   apiItems = false }) {
   /** @type {any[]} */
   const messages = system ? [{ role: "system", content: system }] : [];
-  /** Consecutive user messages become one: some models want the roles to take turns. @param {any} message */
+  /** Merges consecutive user messages, since some models require the roles to alternate. @param {any} message */
   const push = (message) => {
     const last = messages.at(-1);
     if (message.role === "user" && last?.role === "user") {
       last.content = [...parts(last.content), ...parts(message.content)];
     } else messages.push(message);
   };
-  // How many model steps came after each item: an image is sent in IMAGE_STEPS of them.
+  // The number of model steps after each item; an image is sent in the first IMAGE_STEPS of them.
   const after = new Array(items.length).fill(0);
   for (let i = items.length - 1, n = 0; i >= 0; i--) {
     after[i] = n;
     if (items[i].type === "assistant") n++;
   }
   const shown = (/** @type {number} */ i) => vision && after[i] < IMAGE_STEPS;
-  let userAt = 0; // where the last person's message begins in the message it went into (consecutive ones are one)
-  /** The person's message at items[i], with its images while they are shown. @param {number} i */
+  let userAt = 0; // the part index where the last user message begins in the merged message (consecutive ones merge)
+  /** The user's message at items[i], with its images while shown(i) is true. @param {number} i */
   const pushUser = (i) => {
     const item = /** @type {import("./protocol.js").UserItem} */ (items[i]);
     const before = messages.at(-1);
@@ -95,16 +99,18 @@ export function buildRequest({ model, system, items, tools, maxTokens, reasoning
     if (pictures.length && shown(i)) push({ role: "user", content: [{ type: "text", text }, ...shownParts(pictures)] });
     else push({ role: "user", content: pictures.length ? `${text}\n\n${pictures.map(altText).join("\n")}` : text });
   };
-  // What came before the last compaction is its summary, then the message it kept as it was written.
+  // Nothing from before the last clear (/clear) is sent. If the last compaction comes after it, everything before the
+  // compaction is replaced by its summary, followed by the user message it kept unchanged.
+  const cleared = items.findLastIndex((item) => item.type === "clear");
   const compacted = items.findLastIndex((item) => item.type === "compaction");
-  const from = compacted + 1;
-  const summary = compacted >= 0 ? /** @type {import("./protocol.js").CompactionItem} */ (items[compacted]) : null;
+  const from = Math.max(cleared, compacted) + 1;
+  const summary = compacted > cleared ? /** @type {import("./protocol.js").CompactionItem} */ (items[compacted]) : null;
   if (summary) {
     push({ role: "user", content: compactionText(summary.summary) });
     const kept = summary.keep ? items.findIndex((item) => item.id === summary.keep) : -1;
     if (kept >= 0 && kept < compacted && items[kept].type === "user") pushUser(kept);
   }
-  /** Images of the tool results just pushed: they follow them, as a user message (tools can only return text). */
+  /** Images from the tool results just pushed, sent after them as a user message (tool messages hold text only). */
   /** @type {import("./protocol.js").ImageRef[]} */
   let images = [];
   const flush = () => {
@@ -112,13 +118,15 @@ export function buildRequest({ model, system, items, tools, maxTokens, reasoning
     push({ role: "user", content: [{ type: "text", text: "The images from the tool results above:" }, ...shownParts(images)] });
     images = [];
   };
-  // A call without a result (a turn stopped before it ran) is never sent: the API would refuse the request.
+  // A call without a result (the turn was stopped before the call ran) is never sent, because the API would reject the
+  // request.
   const answered = new Set(items.filter((item) => item.type === "tool_result").map((item) => item.call_id));
   for (let i = from; i < items.length; i++) {
     const item = items[i];
     if (item.type === "note") {
       flush();
-      // just before the person's message it answers to (told when that message was sent), else on its own
+      // inserted just before the user message it belongs to (the note was created when that message was sent),
+      // otherwise sent as a separate message
       const note = { role: "user", content: `[Environment] ${item.text}` };
       const last = messages.at(-1);
       if (last?.role === "user" && items[i - 1]?.type === "user") {
@@ -130,7 +138,7 @@ export function buildRequest({ model, system, items, tools, maxTokens, reasoning
       pushUser(i);
     } else if (item.type === "assistant") {
       flush();
-      // Without tool calls an answer is text, even an empty one: strict servers refuse a null there.
+      // Without tool calls, the content is a string, even an empty one, because strict servers reject null there.
       /** @type {Record<string, unknown>} */
       const calls = item.tool_calls.filter((call) => answered.has(call.id));
       const message = { role: "assistant", content: item.text || (calls.length ? null : "") };
@@ -166,7 +174,7 @@ export function buildRequest({ model, system, items, tools, maxTokens, reasoning
   };
 }
 
-/** An old call's long text arguments (a whole file written, a long replacement), cut short. @param {Record<string, unknown>} input */
+/** An old call's input, with long text arguments (a whole file, a long replacement) truncated. @param {Record<string, unknown>} input */
 function shortInput(input) {
   /** @type {Record<string, unknown>} */
   const out = {};
@@ -178,7 +186,7 @@ function shortInput(input) {
   return out;
 }
 
-/** An old long tool result, cut short. @param {string} content */
+/** An old long tool result, truncated. @param {string} content */
 function shortResult(content) {
   if (content.length <= LONG) return content;
   return `${content.slice(0, 1500)}\n[… ${content.length - 2000} characters of this old result left out: run the call again if you need them …]\n${content.slice(-500)}`;
@@ -189,25 +197,25 @@ function parts(content) {
   return typeof content === "string" ? [{ type: "text", text: content }] : content;
 }
 
-/** Images sent with a message: each after its src and size. @param {import("./protocol.js").ImageRef[]} images */
+/** Images sent with a message, each after its src and size as text. @param {import("./protocol.js").ImageRef[]} images */
 function shownParts(images) {
   return images.flatMap((image) => [{ type: "text", text: `[${image.src}, ${image.width}×${image.height} px]` },
     { type: "image_url", image_url: { url: `data:${image.mime};base64,${image.data}` } }]);
 }
 
-/** An image in a step after the one it was sent in: its src in its place. @param {import("./protocol.js").ImageRef} image */
+/** The text that replaces an image in later steps: its src. @param {import("./protocol.js").ImageRef} image */
 export function altText(image) {
   return `[${image.src}]`;
 }
 
-/** The summary of a compacted conversation, as the model reads it. @param {string} summary */
+/** The summary of a compacted session, in the form sent to the model. @param {string} summary */
 export function compactionText(summary) {
   return "[Earlier conversation summary]\n\n" + summary;
 }
 
 /**
- * A message as the model reads it: what the person wrote, then one line naming the files it attached, each by the
- * path its code reads it at and its workspace's name (which reader suits which file is the tools' to say).
+ * A user message in the form sent to the model: the text the user wrote, then one line naming the attached files, each
+ * by its path and size (the tool descriptions say which tool reads which file).
  * @param {import("./protocol.js").UserItem} item
  */
 export function userText(item) {
@@ -225,7 +233,8 @@ function size(n) {
   return `${n} bytes`;
 }
 
-/** Reads one streamed answer: push each event's data, get its events (ModelEvent) back, and the whole step at the end. */
+/** Parses one streamed response. push() takes each event's data and returns its events (ModelEvent); result holds the
+ *  whole step at the end. */
 export class AnswerReader {
   /** @type {StepResult} */
   result = { text: "", thinking: "", tool_calls: [], finish: null, usage: null, done: false };
@@ -233,7 +242,7 @@ export class AnswerReader {
   #calls = new Map();
   #callPrefix;
 
-  /** @param {string} callPrefix makes up ids for calls an API sends without one: unique in the session */
+  /** @param {string} callPrefix prefix for generated ids of calls an API sends without an id; unique in the session */
   constructor(callPrefix) {
     this.#callPrefix = callPrefix;
   }
@@ -311,16 +320,17 @@ export class AnswerReader {
 }
 
 /**
- * An error answer from the model's API, or from the relay on the way to it, as it came: nothing is read into it and
- * nothing is done because of it. The message is the HTTP status and the answer's own words (the relay's: its words),
- * found where the answer has them, in whatever shape it comes (OpenAI's {"error": {"message"}}, {"error": "…"},
- * FastAPI's {"detail": "…"} or [{"loc", "msg"}], {"message"}, {"errors": […]}, RFC 9457's {"title", "detail"}, a text
- * or an HTML page). answer is the whole answer, exactly as it came, for the person to unfold. Every such error can be
- * tried again (the person may have changed the model's settings meanwhile).
+ * An error response from the model's API, or from the relay in front of it, unchanged. Nothing is interpreted from it
+ * and no behavior changes because of it. The message is the HTTP status and the response's own error text (for the
+ * relay, its error text only), taken from wherever the response has it, in any of these shapes: OpenAI's
+ * {"error": {"message"}}, {"error": "…"}, FastAPI's {"detail": "…"} or [{"loc", "msg"}], {"message"}, {"errors": […]},
+ * RFC 9457's {"title", "detail"}, plain text or an HTML page. answer is the whole response body, unchanged, for the
+ * user to expand. Every such error is retryable (the user may have changed the model's settings in the meantime).
  * @param {{status: number, statusText?: string, body: string, fromApi?: boolean, inStream?: boolean, within?: string}} input
- *   body: the answer's text (in a stream: the event's data); fromApi false: the relay answered
- *   (server/relays/model.mjs), not the model's API; inStream: an error the API sent inside its streamed answer;
- *   within: where in the JSON its words are, when not at its top (a Responses event: "response")
+ *   body: the response text (in a stream, the event's data); fromApi false: the error response came from the relay
+ *   (server/relays/model.mjs), not from the model's API; inStream: an error the API sent inside its streamed response;
+ *   within: the key under which the error text is found when it is not at the top level of the JSON (for a Responses
+ *   event, "response")
  */
 export function apiError({ status, statusText = "", body, fromApi = true, inStream = false, within = "" }) {
   /** @type {any} */
@@ -328,12 +338,13 @@ export function apiError({ status, statusText = "", body, fromApi = true, inStre
   if (body.trim()) {
     try {
       json = JSON.parse(body);
-    } catch { /* a text or a page */ }
+    } catch { /* plain text or an HTML page */ }
   }
   let words = clip(json === undefined ? plainWords(body) : wordsIn(within ? json?.[within] : json), 600);
   const phrase = `${status}${statusText ? ` ${statusText}` : ""}`;
   if (words === statusText || words === phrase) words = ""; // a page that only repeats the status (nginx's "502 Bad Gateway")
-  // the relay's own answers are its words alone ("Could not reach host (ECONNREFUSED)."); the API's: status and words
+  // the relay's own error responses give its error text only ("Could not reach host (ECONNREFUSED)."); the API's give
+  // status and error text
   const message = inStream ? `Error: ${words || "(no words)"}` : !fromApi && words ? words : `${phrase}${words ? `: ${words}` : ""}`;
   return new ModelError("api", message, true, body);
 }
@@ -341,7 +352,7 @@ export function apiError({ status, statusText = "", body, fromApi = true, inStre
 /** @param {string} text @param {number} most */
 const clip = (text, most) => (text.length > most ? `${text.slice(0, most)}…` : text);
 
-/** An answer's own words, from JSON in whatever shape it has them ("" if it has none). @param {unknown} value */
+/** A response's own error text, from JSON in any of the shapes above ("" if it has none). @param {unknown} value */
 function wordsIn(value, depth = 0) {
   if (value === null || value === undefined || depth > 4) return "";
   if (typeof value === "string") return value.trim();
@@ -358,7 +369,7 @@ function wordsIn(value, depth = 0) {
   return "";
 }
 
-/** A text answer's words; of an HTML page, its title, else its text. @param {string} text */
+/** The text of a plain-text response; for an HTML page, its title, otherwise its text. @param {string} text */
 function plainWords(text) {
   if (/<(!doctype|html|head|body)\b/i.test(text)) {
     const title = /<title[^>]*>([^<]*)<\/title>/i.exec(text)?.[1]?.trim();

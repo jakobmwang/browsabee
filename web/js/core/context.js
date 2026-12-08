@@ -1,19 +1,19 @@
 // @ts-check
 /**
- * How full a model's context is: the request of the next step, counted by what it holds (instructions and tools,
- * the session's notes, messages, tool results, images), in tokens. Counted here from characters (and an image from its pixels);
- * the model's own count of the last step (usage) calibrates it, so after each step it is the real number. No DOM, no
- * network.
+ * Estimates how full a model's context is: the size in tokens of the next step's request, split by content
+ * (instructions and tools, the session's notes, messages, tool results, images). The estimate is computed from
+ * characters (and for an image, from its pixels); the model's own token count of the last step (usage) calibrates it,
+ * so after each step the total matches the model's count. It uses no DOM and no network.
  */
 
-export const CHARS_PER_TOKEN = 3.3; // a first guess before the model has counted
-const PIXELS_PER_TOKEN = 784; // 28 x 28 pixels per token, as Qwen-VL counts; others are near it
+export const CHARS_PER_TOKEN = 3.3; // an initial estimate before the model has reported a token count
+const PIXELS_PER_TOKEN = 784; // 28 x 28 pixels per token, as Qwen-VL counts; other models use similar values
 
 /**
  * @typedef {{instructions: number, notes: number, messages: number, results: number, images: number}} Parts
- *   notes: the session's notes (NOTES.md), as the notes to the agent tell them (runtime/state.js)
+ *   notes: the session's notes (NOTES.md), as included in the [Environment] notes sent to the model (runtime/state.js)
  * @param {any} request a Chat Completions request (core/openai.js buildRequest)
- * @param {number} [ratio] the model's tokens per counted token, from the last step
+ * @param {number} [ratio] the model's tokens per estimated token, from the last step
  * @returns {{total: number, parts: Parts, imageCount: number}}
  */
 export function estimate(request, ratio = 1) {
@@ -23,12 +23,12 @@ export function estimate(request, ratio = 1) {
   let imageCount = 0;
   if (request.tools) chars.instructions += JSON.stringify(request.tools).length;
   for (const message of request.messages ?? []) {
-    if (message.role === "system") { // the instructions: the same text in every session
+    if (message.role === "system") { // the instructions, the same text in every session
       chars.instructions += String(message.content ?? "").length;
       continue;
     }
     const where = message.role === "tool" ? "results" : "messages";
-    /** A text: what the agent was told of the session's notes counts as those. @param {string} text */
+    /** Counts a text; the session notes part of an [Environment] note counts under notes. @param {string} text */
     const count = (text) => {
       if (where === "messages" && text.startsWith("[Environment] ")) {
         const notesAt = text.indexOf("\nSession notes (NOTES.md):\n");
@@ -52,7 +52,7 @@ export function estimate(request, ratio = 1) {
       }
     }
     for (const call of message.tool_calls ?? []) chars.messages += call.function.arguments.length + call.function.name.length + 20;
-    chars[where] += 8; // the message's own frame
+    chars[where] += 8; // overhead of the message structure
   }
   /** @type {Parts} */
   const parts = {

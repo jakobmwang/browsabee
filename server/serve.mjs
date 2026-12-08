@@ -1,8 +1,8 @@
-// The server: one Node process, standard library only, and nothing in it knows a model. It serves the
-// page (web/) with a security policy for each frame, and hands each /api/ call to a relay in relays/: forwarding
-// relays that keep nothing (the model relay to the API the person connected in their browser, the web relay to the
-// internet, and whatever relay a tool needs next: drop a file in relays/ that exports {paths, maxBody, handle}).
-// What a person makes and sets, their model and its key too, is kept in their own browser.
+// The server is one Node process that uses only the standard library and contains no code specific to a model. It
+// serves the page (web/) with a CSP for each frame, and passes each /api/ request to a relay in relays/. The relays
+// forward requests and store nothing: the model relay forwards to the API the user connected in their browser, the web
+// relay to the internet, and a relay for a new tool is added as a file in relays/ that exports {paths, maxBody, handle}.
+// Everything the user creates and configures, including their model and its API key, is stored in their own browser.
 //
 //   node server/serve.mjs            HOST (default 127.0.0.1) and PORT (default 8080) from the environment
 
@@ -17,7 +17,7 @@ const WEB = resolve(fileURLToPath(new URL("../web/", import.meta.url)));
 const HOST = process.env.HOST || "127.0.0.1";
 const PORT = Number(process.env.PORT || 8080);
 
-// The relays, by the paths they answer.
+// The relays, by the paths they handle.
 const RELAYS = new Map();
 const here = fileURLToPath(new URL("./relays/", import.meta.url));
 for (const name of readdirSync(here).filter((n) => n.endsWith(".mjs")).sort()) {
@@ -31,8 +31,8 @@ const TYPES = {
   ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".txt": "text/plain; charset=utf-8",
 };
 
-// The SHA-256 of each frame's inline scripts, which its policy allows by hash: worked out again when the frame's file
-// changes, so a changed frame needs no restart.
+// The SHA-256 hashes of each frame's inline scripts, which its CSP allows by hash. They are recomputed when the frame's
+// file changes, so a changed frame needs no restart.
 const hashCache = new Map();
 function hashesOf(name) {
   const full = join(WEB, "frames", name);
@@ -51,9 +51,9 @@ function hashesOf(name) {
   return hashes;
 }
 
-// The report stylesheet's hash: a page of a session without apps (web/js/core/report.js) is shown through srcdoc, which
-// keeps the page's policy, so the page allows that one stylesheet inline (its text with LF line ends, as the HTML
-// parser gives it).
+// The report stylesheet's hash. A page in a session without apps (web/js/core/report.js) is shown through srcdoc, which
+// inherits the page's CSP, so the page allows that one stylesheet inline (hashed with LF line endings, as the HTML
+// parser produces it).
 let reportStyle = { mtime: -1, hash: "" };
 function reportHash() {
   const full = join(WEB, "css", "report.css");
@@ -69,7 +69,7 @@ function reportHash() {
   return reportStyle.hash;
 }
 
-/** The page's policy: it may frame only its own frames (/frames/), so an app can never navigate its frame to the
+/** The page's CSP. The page may embed only its own frames (/frames/), so an app can never navigate its frame to the
  *  page itself or anywhere else. */
 function pageCsp(host, logo = "") {
   const frames = ["http", "https"].map((scheme) => `${scheme}://${host}/frames/`).join(" ");
@@ -81,23 +81,26 @@ const FRAME_COMMON = ["default-src 'none'", "img-src 'none'", "style-src 'none'"
   "object-src 'none'", "form-action 'none'", "base-uri 'none'", "frame-ancestors 'self'", "worker-src blob:"];
 
 /**
- * The policy of a frame. The tool frames have no origin of their own, so 'self' matches nothing there: the files
- * they may load are named by absolute address (both schemes, so a TLS proxy in front changes nothing).
- * - code: runs the model's JavaScript; loads and sends nothing by itself (its requests go to the page as messages).
- * - pdf: digpdf, which starts its engine with new Function; loads only digpdf's files.
+ * A frame's CSP. The tool frames have an opaque origin, so 'self' matches nothing there, and the files they may load
+ * are listed by absolute URL (with both schemes, so a TLS proxy in front makes no difference).
+ * - code: runs the model's JavaScript; it cannot load or send anything directly (its requests go to the page via
+ *   postMessage).
+ * - doc: digpdf, which starts its engine with new Function; loads only digpdf's files.
  * - duckdb: loads only DuckDB's files.
- * - app: runs the HTML the agent made, scripts and all; loads and sends nothing by itself (what it asks of the web
- *   goes to the page as messages, which passes it to the web relay), and the page's frame-src keeps it from
- *   navigating anywhere but /frames/.
+ * - embed: the embedding model for search (wllama); loads only wllama's files, and receives the model file from the
+ *   page.
+ * - app: runs the HTML the agent created, including its scripts; it cannot load or send anything directly (its web
+ *   requests go to the page via postMessage, and the page passes them to the web relay), and the page's frame-src
+ *   prevents it from navigating anywhere outside /frames/.
  */
 function frameCsp(name, host) {
   const bases = ["http", "https"].map((scheme) => `${scheme}://${host}`);
   const at = (path) => bases.map((base) => base + path).join(" ");
   const inline = hashesOf(name);
-  // eval in the code frame's worker (d3.csv compiles its rows with new Function) and WebAssembly: the worker runs
-  // whatever code the model writes already, so these add no way out
+  // eval in the code frame's worker (d3.csv builds its row objects with new Function) and WebAssembly. The worker
+  // already runs any code the model writes, so these give it no further access.
   if (name === "code.html") return [...FRAME_COMMON, `script-src ${inline} blob: 'unsafe-eval' 'wasm-unsafe-eval'`, "connect-src blob: data:"].join("; ");
-  if (name === "pdf.html") {
+  if (name === "doc.html") {
     return [...FRAME_COMMON, `script-src ${at("/vendor/digpdf/digpdf.mjs")} ${inline} blob: 'unsafe-eval'`,
       `connect-src ${at("/vendor/digpdf/digpdf.wasm")} ${at("/vendor/digpdf/pdfium.wasm")} ${at("/vendor/digpdf/pdfium.js")}`].join("; ");
   }
@@ -105,17 +108,21 @@ function frameCsp(name, host) {
     return [...FRAME_COMMON, `script-src ${at("/frames/duckdb-boot.js")} ${at("/frames/arrow.js")} ${at("/vendor/duckdb/")} `
       + `${at("/vendor/arrow/")} ${inline} 'wasm-unsafe-eval'`, `connect-src ${at("/vendor/duckdb/")} ${at("/vendor/duckdb-ext/")}`].join("; ");
   }
+  if (name === "embed.html") {
+    return [...FRAME_COMMON, `script-src ${at("/frames/embed-boot.js")} ${at("/vendor/wllama/index.js")} ${inline} blob: 'wasm-unsafe-eval'`,
+      `connect-src ${at("/vendor/wllama/wllama.wasm")} ${at("/vendor/wllama-compat/wllama.wasm")} blob:`].join("; ");
+  }
   if (name === "app.html") {
     return ["default-src 'none'", "script-src 'unsafe-inline' 'unsafe-eval' blob:", "style-src 'unsafe-inline' blob:",
       "img-src data: blob:", "font-src data: blob:", "media-src data: blob:", "connect-src blob: data:", "frame-src 'none'",
-      // base-uri: a site's page saved to be shown names its site as its base (core/fetched.js withBase); what it loads
-      // by a relative address still comes only as blob: and data:, through the relay
+      // base-uri: a saved web page that is shown sets its site as its base URL (core/fetched.js withBase); resources it
+      // loads by relative URL still arrive only as blob: and data: URLs, through the relay
       "worker-src blob:", "object-src 'none'", "base-uri http: https:", "form-action 'none'", "frame-ancestors 'self'"].join("; ");
   }
   return [...FRAME_COMMON, "script-src 'none'", "connect-src 'none'"].join("; ");
 }
 
-/** A file of web/, or null: no dot segments, no hidden files, nothing outside web/. */
+/** A file in web/, or null for paths with dot segments, hidden files, and anything outside web/. */
 function fileOf(pathname) {
   let path;
   try {
@@ -135,41 +142,43 @@ function fileOf(pathname) {
   }
 }
 
-// An app that leaves its page for a relative address (location.href = "about.html") lands on /frames/about.html,
-// which is not a file here: this page tells the parent page where it went, so it can show that file of the session.
+// An app that navigates to a relative URL (location.href = "about.html") ends up at /frames/about.html, which is not a
+// file here. This response's script posts the URL to the parent page, so the parent can show that file of the session.
 const ARRIVED = 'parent.postMessage({ frameApp: 1, type: "arrived", url: location.href }, "*");';
 const ARRIVED_CSP = ["default-src 'none'", `script-src 'sha256-${createHash("sha256").update(ARRIVED).digest("base64")}'`,
   "base-uri 'none'", "form-action 'none'", "frame-ancestors 'self'"].join("; ");
 
-// The page's name and logo: site.json beside server/ (optional), read on each request:
+// The page's name and logo, from the optional site.json next to server/, read on each request:
 //   {"name": "...", "logo": "https://... or a path", "show_name": 1, "show_logo": 1}
-// The name goes into <title>; name and logo go on <html> (data-*), for the corner above New (web/js/ui/rail.js).
+// The name goes into <title>; name and logo are set on <html> (data-* attributes) for the corner above New
+// (web/js/ui/rail.js).
 const DEFAULT_NAME = "agent-limited";
 function site() {
   let given = {};
   try {
     given = JSON.parse(readFileSync(new URL("../site.json", import.meta.url), "utf8")) ?? {};
-  } catch { /* none: the defaults */ }
+  } catch { /* no file: the defaults apply */ }
   const name = typeof given.name === "string" && given.name.trim() ? given.name.trim().slice(0, 80) : DEFAULT_NAME;
   let logo = "";
   if (typeof given.logo === "string" && given.logo.trim()) {
     try {
       if (/^https?:$/.test(new URL(given.logo.trim(), "http://localhost/").protocol)) logo = given.logo.trim();
-    } catch { /* not an address */ }
+    } catch { /* not a URL */ }
   }
   const on = (/** @type {unknown} */ value) => (value === 0 || value === "0" || value === false ? "0" : "1");
   return { name, logo, showName: on(given.show_name), showLogo: on(given.show_logo) };
 }
 /**
- * The logo's address as the page's policy allows it, when it is on another site: that address only (a query is not
- * part of it there). One without a scheme ("//host/logo.png") stays without: the page's own scheme.
+ * The logo's URL as a source for the page's CSP, when the logo is on another site. It allows that URL only (a CSP
+ * source does not include a query). A URL without a scheme ("//host/logo.png") stays without one, so it uses the
+ * page's own scheme.
  * @param {string} logo
  */
 function logoSource(logo) {
   if (!/^(https?:)?\/\//i.test(logo)) return "";
   try {
     const url = new URL(logo, "http://localhost/");
-    const path = url.pathname.replace(/;/g, "%3B").replace(/,/g, "%2C"); // the policy's separators
+    const path = url.pathname.replace(/;/g, "%3B").replace(/,/g, "%2C"); // separators in CSP syntax
     return `${logo.startsWith("//") ? "" : `${url.protocol}//`}${url.host}${path}`;
   } catch {
     return "";
@@ -178,7 +187,8 @@ function logoSource(logo) {
 const escapeHtml = (text) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 function serveFile(request, response, url) {
-  // An app runs at /frames/app/<its path in the session>: the app frame, so its relative addresses are of its folder.
+  // An app runs at /frames/app/<its path in the session>, served as the app frame, so its relative URLs resolve within
+  // its folder.
   const asApp = url.pathname.startsWith("/frames/app/");
   const file = fileOf(asApp ? "/frames/app.html" : url.pathname);
   if (!file && url.pathname.startsWith("/frames/")) {
@@ -192,11 +202,11 @@ function serveFile(request, response, url) {
     "content-type": TYPES[extname(file.full)] || "application/octet-stream",
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",
-    "x-dns-prefetch-control": "off", // no name lookups ahead for addresses a frame merely names
+    "x-dns-prefetch-control": "off", // no DNS prefetch for host names that a frame only mentions
     "cache-control": url.pathname.startsWith("/vendor/") ? "public, max-age=86400" : "no-cache",
     etag,
   };
-  // The tool frames have no origin of their own: the files they load (modules, WebAssembly) need CORS.
+  // The tool frames have an opaque origin, so the files they load (modules, WebAssembly) need CORS headers.
   if (/^\/(vendor|frames)\//.test(url.pathname) && !url.pathname.endsWith(".html")) headers["access-control-allow-origin"] = "*";
   const name = asApp ? "app.html" : url.pathname.startsWith("/frames/") && url.pathname.endsWith(".html") ? url.pathname.slice(8) : null;
   if (name) headers["content-security-policy"] = frameCsp(name, request.headers.host || `${HOST}:${PORT}`);
@@ -212,7 +222,7 @@ function serveFile(request, response, url) {
   }
   if (given) { // the page itself: its name in <title>, name and logo on <html> for the corner
     const page = Buffer.from(readFileSync(file.full, "utf8")
-      .replace("<title></title>", () => `<title>${escapeHtml(given.name)}</title>`) // a function: "$" in a name stays "$"
+      .replace("<title></title>", () => `<title>${escapeHtml(given.name)}</title>`) // a function, so "$" in a name stays "$"
       .replace('<html lang="en">', () => `<html lang="en" data-name="${escapeHtml(given.name)}" data-logo="${escapeHtml(given.logo)}" `
         + `data-show-name="${given.showName}" data-show-logo="${given.showLogo}">`));
     headers["content-length"] = page.length;
@@ -235,13 +245,13 @@ function json(response, status, value) {
   response.end(JSON.stringify(value));
 }
 
-/** The request's body, up to max bytes, or null if it is larger or the page went away. */
+/** The request's body, up to max bytes, or null if it is larger or the client disconnected. */
 function readBody(request, max) {
   return new Promise((done) => {
     const chunks = [];
     let size = 0;
-    // Too large: read to the end all the same (and drop it), so the answer can say so; ending the connection
-    // midway would leave the page with nothing but a lost connection.
+    // A body that is too large is still read to the end (and discarded), so the response can report the error; closing
+    // the connection midway would leave the page with only a lost connection.
     request.on("data", (chunk) => {
       size += chunk.length;
       if (size > max) chunks.length = 0;
@@ -250,12 +260,12 @@ function readBody(request, max) {
     request.on("end", () => done(size > max ? null : Buffer.concat(chunks)));
     request.on("error", () => done(null));
     request.on("close", () => {
-      if (!request.complete) done(null); // the page went away halfway
+      if (!request.complete) done(null); // the client disconnected before the body ended
     });
   });
 }
 
-/** A POST must come from this page (a JSON request from another site would need CORS, which is never given). */
+/** A POST must come from this page (a JSON request from another site would need CORS, which the server never grants). */
 function fromThisPage(request) {
   const origin = request.headers.origin;
   try {

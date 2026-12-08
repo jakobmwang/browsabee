@@ -1,7 +1,7 @@
 // @ts-check
 /**
- * Light, dark, or whatever the system says (the default). The choice lives in this browser only, and is put
- * on the page before anything is drawn, so a dark page never flashes white.
+ * The theme: light, dark, or the system setting (the default). The choice is stored only in this browser and is
+ * applied to the page before anything is rendered, so that a dark page never flashes white.
  */
 
 const KEY = "theme";
@@ -14,7 +14,7 @@ export function savedTheme() {
     const value = localStorage.getItem(KEY);
     return value === "light" || value === "dark" ? value : "system";
   } catch {
-    return "system"; // storage may be switched off: the system's choice still works
+    return "system"; // storage may be disabled; the system setting still applies
   }
 }
 
@@ -31,6 +31,6 @@ export function chooseTheme(theme) {
     if (theme === "system") localStorage.removeItem(KEY);
     else localStorage.setItem(KEY, theme);
   } catch {
-    // kept for this page only
+    // storage is unavailable, so the theme applies to this page only
   }
 }

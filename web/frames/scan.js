@@ -1,18 +1,18 @@
-// (This file and netshim.js are put inline into an app's page, in a script element: neither may contain the
-// characters of an HTML comment's start or a script tag, which would end that element early or never.)
+// (This file and netshim.js are inserted inline into an app's page, in a script element. Neither may contain the
+// characters that start an HTML comment or a script tag, which would end that element too early or never.)
 //
-// The parts of JavaScript source that load modules, found as a parser finds them: never inside a string, a comment,
-// a regular expression or the text of a template literal. Used by the page (run_js code) and, as text before
+// Finds the parts of JavaScript source that load modules, as a parser finds them: never inside a string, a comment,
+// a regular expression or the text of a template literal. Used by the page (run_js code) and, loaded as text before
 // netshim.js, by the frames.
 //
 //   __scan(code) -> {specs, dynamic, meta}
 //     specs:   [{start, end, value}]  the string literal of `import … from "x"`, `import "x"`, `export … from "x"`
-//     dynamic: [start]                where the keyword `import` of a call `import(…)` begins
+//     dynamic: [start]                the position of the keyword `import` in a call `import(…)`
 //     meta:    [{start, end}]         `import.meta` (as in import.meta.url, import.meta["url"], import.meta.resolve)
-//   __rewriteImports(code, call?)     each `import(` of the code as a call of `__import(` (or of `call`)
+//   __rewriteImports(code, call?)     rewrites each `import(` in the code to a call of `__import(` (or of `call`)
 //
 /* eslint-disable no-var */
-/** A string literal's text with its escapes undone (\x2e, \u002e, \u{2e}, \/ …). */
+/** A string literal's text with its escape sequences decoded (\x2e, \u002e, \u{2e}, \/ …). */
 var __unescaped = (raw) => String(raw).replace(/\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|(\r\n|[\s\S]))/g,
   (whole, x, braced, u, other) => (x || braced || u ? String.fromCodePoint(parseInt(x || braced || u, 16))
     : other === "n" ? "\n" : other === "t" ? "\t" : other === "r" ? "\r" : /^[\r\n]/.test(other) ? "" : other));
@@ -21,7 +21,7 @@ var __scan = (code) => {
   const unescaped = __unescaped;
   const source = String(code);
   const n = source.length;
-  const tokens = []; // the significant ones: {type: "name" | "punct" | "string" | "other", value, start, end}
+  const tokens = []; // significant tokens only: {type: "name" | "punct" | "string" | "other", value, start, end}
   const stack = []; // "{" for a brace, "${" for a template literal's expression
   let i = 0;
   const last = () => tokens[tokens.length - 1];
@@ -32,10 +32,10 @@ var __scan = (code) => {
     if (!t) return true;
     if (t.type === "name") return KEYWORDS_BEFORE_EXPRESSION.test(t.value);
     if (t.type === "punct") {
-      if (t.value === ")") return Boolean(t.condition); // if (x) /re/…: a statement begins
+      if (t.value === ")") return Boolean(t.condition); // if (x) /re/…: a new statement begins here
       return t.value !== "]" && t.value !== "++" && t.value !== "--";
     }
-    return false; // after a string, a number, a template: a division
+    return false; // after a string, a number or a template, / is a division
   };
   /** The text of a template literal from i (just after ` or }), up to its end or its next ${. */
   const templateText = () => {
@@ -83,7 +83,7 @@ var __scan = (code) => {
         i++;
       }
       i++;
-      while (i < n && /[\w$]/.test(source[i])) i++; // its flags
+      while (i < n && /[\w$]/.test(source[i])) i++; // the regex flags
       tokens.push({ type: "other", value: "regex", start, end: i });
       continue;
     }
@@ -102,7 +102,7 @@ var __scan = (code) => {
     if (c === "{") { stack.push("{"); i++; tokens.push({ type: "punct", value: "{", start, end: i }); continue; }
     if (c === "}") {
       i++;
-      if (stack.pop() === "${") { // back into the template's text
+      if (stack.pop() === "${") { // back to the template's text
         if (templateText() === "end") tokens.push({ type: "other", value: "`", start, end: i });
         else tokens.push({ type: "punct", value: "${", start, end: i });
       } else tokens.push({ type: "punct", value: "}", start, end: i });
@@ -134,7 +134,7 @@ var __scan = (code) => {
     }
     return null;
   };
-  let statement = false; // inside an import or export statement: there `from "x"` names a module
+  let statement = false; // inside an import or export statement, where `from "x"` names a module
   for (let k = 0; k < tokens.length; k++) {
     const t = tokens[k];
     if (t.type === "punct" && t.value === ";") statement = false;
@@ -164,10 +164,10 @@ var __scan = (code) => {
   return out;
 };
 
-/** Whether code may hold an `import(` call (a comment may stand before its parenthesis): worth scanning. */
+/** Whether code may contain an `import(` call (a comment may come before its parenthesis), so it is worth scanning. */
 var __mayImport = (code) => /\bimport\s*(\(|\/[*/])/.test(String(code));
 
-/** Every `import(` of the code, as a call of `__import(` (which loads by address through the relay), or of `call`. */
+/** Rewrites each `import(` in the code to a call of `__import(` (which loads the URL through the relay) or `call`. */
 var __rewriteImports = (code, call = "__import") => {
   const source = String(code);
   if (!__mayImport(source)) return source;

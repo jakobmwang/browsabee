@@ -1,8 +1,8 @@
 // @ts-check
 /**
- * Where the person gives secrets: the question for a key or a credential the page does not have (a dialog with a
- * password field the browser's password manager can fill, and offers to keep), and the list of credentials, to add,
- * change and remove them. The values stay in this page's memory (runtime/secrets.js).
+ * The dialogs in which the user enters secrets. One prompts for a key or a credential value that the page does not have
+ * (a password field that the browser's password manager can fill and offers to save). The other lists the credentials
+ * and lets the user add, change and remove them. The values are held only in this page's memory (runtime/secrets.js).
  *
  * @typedef {import("../runtime/secrets.js").Ask} Ask
  * @typedef {import("../runtime/credentials.js").Credential} Credential
@@ -19,12 +19,12 @@ function field(label, input, hint = "") {
   return el("div", { class: "field" }, el("label", { for: input.id }, label), input, hint ? el("p", { class: "ui-note" }, hint) : null);
 }
 
-/** A modal dialog that removes itself when closed. @param {string} className @param {HTMLElement} content */
+/** Opens a modal dialog; closing it removes it from the DOM. @param {string} className @param {HTMLElement} content */
 function openDialog(className, content) {
   const dialog = /** @type {HTMLDialogElement} */ (el("dialog", { class: `dialog ${className}` }, content));
   const back = /** @type {HTMLElement | null} */ (document.activeElement);
   dialog.addEventListener("click", (event) => {
-    if (event.target === dialog) dialog.close(); // beside it: cancel
+    if (event.target === dialog) dialog.close(); // a click on the backdrop cancels
   });
   dialog.addEventListener("close", () => {
     dialog.remove();
@@ -36,7 +36,7 @@ function openDialog(className, content) {
 }
 
 /**
- * Ask the person for a secret: resolves to what they typed, or null if they cancel.
+ * Asks the user for a secret. Resolves to the typed value, or null if the user cancels.
  * @param {Ask} ask @returns {Promise<string | null>}
  */
 export function askSecretDialog(ask) {
@@ -61,7 +61,7 @@ export function askSecretDialog(ask) {
       if (!value.value) return;
       given = value.value;
       void offerToPasswordManager(ask.username, given, ask.title);
-      form.replaceWith(); // the form goes: the browser takes it as sent, and offers to keep what was typed
+      form.replaceWith(); // removing the form makes the browser treat it as submitted and offer to save the value
       dialog.close();
     });
     value.focus();
@@ -69,7 +69,8 @@ export function askSecretDialog(ask) {
 }
 
 /**
- * The credentials: each with its name, its addresses and whether this page has its value; add, change, remove.
+ * The credentials dialog. It lists each credential with its name, its hosts and whether this page holds its value,
+ * and lets the user add, change and remove credentials.
  * @param {() => void} [onClose]
  */
 export function credentialsDialog(onClose) {

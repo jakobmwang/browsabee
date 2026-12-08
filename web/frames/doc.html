@@ -1,0 +1,168 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Document reader</title>
+<script>
+// The document frame. It runs digpdf for the digpdf.html() of run_js (PDF, Word, Excel, PowerPoint), and for
+// view_image it renders the pages of a PDF and extracts the images a file contains. It runs in
+// <iframe sandbox="allow-scripts"> with an opaque origin, and its CSP allows it to load digpdf's own files from its
+// server and nothing else. It runs no model code. digpdf starts its PDF engine with new Function and compiles
+// WebAssembly, so this frame's CSP allows 'unsafe-eval'.
+//
+// The page sends a file's bytes. A worker here reads them with digpdf (loaded on the first read and then kept
+// loaded; digpdf retains no state from one read to the next) while this thread responds to the page's pings. The
+// HTML is returned exactly as digpdf produces it. Text that the user cannot see is marked (data-hidden, its text in
+// data-text), not removed. A file shown in the panel is sent once and stored in the worker under a handle (open,
+// close), so its pages and images are read from that copy. A newly started worker has none of these files and
+// replies with gone.
+"use strict";
+
+(() => {
+  // the HTML and the notes of one file together: the upper limit on what is returned for code (with whole, used by
+  // search, which reads the result in pieces, only the file's own size limit applies)
+  const MAX_CHARS = 1_000_000;
+
+  const DIGPDF = new URL("../vendor/digpdf/digpdf.mjs", location.href).href;
+  const WORKER = `"use strict";
+let digpdf = null;
+const kept = new Map(); // the files kept open, by handle
+onmessage = async ({ data }) => {
+  if (data.open) {
+    kept.set(data.open, data.bytes);
+    postMessage({ opened: true });
+    return;
+  }
+  if (data.close) {
+    kept.delete(data.close);
+    postMessage({ closed: true });
+    return;
+  }
+  const bytes = data.handle ? kept.get(data.handle) : data.bytes;
+  if (!bytes) {
+    postMessage({ error: "The document is no longer open.", gone: true });
+    return;
+  }
+  let reader;
+  try {
+    digpdf ??= import(${JSON.stringify(DIGPDF)}).then((module) => module.load());
+    reader = await digpdf;
+  } catch (error) {
+    // Not retried here: a browser may remember a failed import. The frame replaces this worker instead.
+    postMessage({ error: "digpdf could not start: " + (error instanceof Error ? error.message : String(error)), broken: true });
+    return;
+  }
+  try {
+    if (data.page || data.sha) { // a PDF page, or a box of it, as PNG; or an image the file holds, as it holds it
+      const got = await reader.image(new Uint8Array(bytes), data.sha || data.page, data.sha ? null : data.box || null, data.name);
+      const out = got.buffer.slice(got.byteOffset, got.byteOffset + got.byteLength);
+      postMessage({ image: out }, [out]);
+      return;
+    }
+    const { html, notes } = await reader.html(new Uint8Array(bytes), data.name);
+    const size = html.length + notes.reduce((sum, note) => sum + note.length, 0);
+    if (!data.whole && size > ${MAX_CHARS}) throw new Error(data.name + " is too large as HTML (" + size + " characters).");
+    postMessage({ html, notes });
+  } catch (error) {
+    postMessage({ error: error instanceof Error ? error.message : String(error) });
+  }
+};`;
+
+  let port = null;
+  let worker = null;
+
+  /** Sends one request to the worker; the frame sends the next only after the worker has replied to this one. */
+  function work(message, transfer) {
+    let url = null;
+    if (!worker) {
+      url = URL.createObjectURL(new Blob([WORKER], { type: "text/javascript" }));
+      worker = new Worker(url);
+    }
+    const reading = worker;
+    const discard = () => {
+      reading.terminate();
+      if (worker === reading) worker = null;
+    };
+    return new Promise((resolve) => {
+      reading.onmessage = ({ data }) => {
+        if (data.broken) discard(); // the next read starts a new worker
+        resolve(data);
+      };
+      reading.onerror = (event) => {
+        event.preventDefault();
+        discard();
+        resolve({ error: "The document reader stopped unexpectedly." });
+      };
+      reading.postMessage(message, transfer);
+    }).finally(() => url && URL.revokeObjectURL(url)); // the worker has loaded its script by now
+  }
+
+  /** Reads either the bytes sent or the file stored under its handle. */
+  function read(name, bytes, handle, page, box, sha, whole) {
+    return work({ name, bytes: handle ? undefined : bytes, handle, page, box, sha, whole }, handle ? [] : [bytes]);
+  }
+
+  const HANDLE = /^[\w-]{1,64}$/;
+
+  async function handle(data) {
+    if ((data.type === "open" || data.type === "close") && typeof data.handle === "string" && HANDLE.test(data.handle)) {
+      if (data.type === "open" && !(data.bytes instanceof ArrayBuffer)) return;
+      const got = await (data.type === "open" ? work({ open: data.handle, bytes: data.bytes }, [data.bytes]) : worker
+        ? work({ close: data.handle }, []) : Promise.resolve({ closed: true })); // no worker, so no file is stored
+      port.postMessage({ type: "reply", n: data.n, ...(typeof got.error === "string" ? { error: got.error } : { done: true }) });
+      return;
+    }
+    const kept = typeof data.handle === "string" && HANDLE.test(data.handle) ? data.handle : null;
+    if ((data.type !== "doc" && data.type !== "image") || typeof data.name !== "string" || (!kept && !(data.bytes instanceof ArrayBuffer))) return;
+    let reply;
+    // page n (from 1), or the box "x0,y0,x1,y1" of it on digpdf's 0-1000 grid, as PNG; or an image the file
+    // contains, by its SHA-256 (data-sha256)
+    if (data.type === "image") {
+      try {
+        const sha = typeof data.sha === "string" && /^[0-9a-f]{64}$/.test(data.sha) ? data.sha : null;
+        const page = Number(data.page);
+        const box = typeof data.box === "string" && /^\d+,\d+,\d+,\d+$/.test(data.box) ? data.box : null;
+        if (!sha && (!Number.isInteger(page) || page < 1)) throw new Error("The page must be a number from 1.");
+        const got = await read(data.name, data.bytes, kept, sha ? null : page, sha ? null : box, sha);
+        if (got.gone) {
+          port.postMessage({ type: "reply", n: data.n, error: got.error, gone: true });
+          return;
+        }
+        if (typeof got.error === "string") throw new Error(got.error);
+        port.postMessage({ type: "reply", n: data.n, image: got.image }, [got.image]);
+      } catch (error) {
+        port.postMessage({ type: "reply", n: data.n, error: error instanceof Error ? error.message : String(error) });
+      }
+      return;
+    }
+    try {
+      const whole = data.whole === true;
+      const got = await read(data.name, data.bytes, kept, undefined, undefined, undefined, whole);
+      if (got.gone) {
+        port.postMessage({ type: "reply", n: data.n, error: got.error, gone: true });
+        return;
+      }
+      if (typeof got.error === "string") throw new Error(got.error);
+      const notes = Array.isArray(got.notes) ? got.notes.map(String) : [];
+      // digpdf's HTML exactly as digpdf returns it; hidden text is marked (data-hidden), never removed.
+      const html = String(got.html);
+      const size = html.length + notes.reduce((sum, note) => sum + note.length, 0);
+      if (!whole && size > MAX_CHARS) throw new Error(`${data.name} is too large as HTML (${size} characters).`);
+      reply = { html, notes };
+    } catch (error) {
+      reply = { error: error instanceof Error ? error.message : String(error) };
+    }
+    port.postMessage({ type: "reply", n: data.n, ...reply });
+  }
+
+  addEventListener("message", (event) => {
+    // Accepts the hello message only from the page that created this frame, and only once.
+    if (port || event.source !== parent || event.data?.type !== "hello" || !event.ports[0]) return;
+    port = event.ports[0];
+    let queue = Promise.resolve();
+    port.onmessage = ({ data }) => {
+      if (data?.type === "ping") port.postMessage({ type: "pong" }); // answered immediately, even during a read
+      else queue = queue.then(() => handle(data)).catch(() => {});
+    };
+    port.postMessage({ type: "ready" });
+  });
+})();
+</script>

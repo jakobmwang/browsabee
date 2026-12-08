@@ -1,18 +1,20 @@
-// The web for code that runs in a sandbox (the code frame's worker, an app's page). Nothing there can reach the
-// network itself: each frame's policy forbids it. This file, handed to the frames as text, puts back what code
-// normally uses to reach the web, on top of one function, ask(request), that hands a request to the page; the page
-// passes it to the server's web relay while the person has the web on, and refuses it while it is off.
+// Network access for code that runs in a sandbox (the code frame's worker, an app's page). Code there cannot make
+// network requests directly, because each frame's CSP forbids it. This file is passed to the frames as text. It
+// replaces the APIs that code normally uses for network requests with versions built on one function, ask(request),
+// which sends a request to the page. The page passes the request to the server's web relay if the session may reach
+// the site, and refuses it otherwise.
 //
 //   __installNet(scope, ask)          fetch, XMLHttpRequest, navigator.sendBeacon, __import (for import()), and a
 //                                     clear error for WebSocket and EventSource
-//   __installPage(window, net, note)  an app's page: what loads by address (script, link, img, audio, video,
-//                                     source, Image, Audio, FontFace, Worker, CSS url() and @import), set in the
-//                                     page or added later, loaded through the relay as blob: addresses
-//   __rewritePage(html, net)          before an app's HTML is written: the same for what it names itself, so its
-//                                     scripts still run in order
+//   __installPage(window, net, note)  an app's page: resources loaded by URL (script, link, img, audio, video,
+//                                     source, Image, Audio, FontFace, Worker, CSS url() and @import), whether set in
+//                                     the page or added later, are loaded through the relay and set as blob: URLs
+//   __rewritePage(html, net)          before an app's HTML is written: the same for the resources the HTML names,
+//                                     so that its scripts still run in order
 //
-// ask({url, method, headers, body}) resolves to {status, statusText, url, headers, bytes}; it rejects with the
-// reason (the web is off, the address is not public, the site cannot be reached). It needs scan.js (__scan) first.
+// ask({url, method, headers, body}) resolves to {status, statusText, url, headers, bytes}. It rejects with the
+// reason (the session may not reach the site, the address is not public, or the site cannot be reached). This file
+// requires scan.js (__scan) to be loaded first.
 
 /* eslint-disable no-var */
 var __installNet = (scope, ask, baseAddress) => {
@@ -23,7 +25,7 @@ var __installNet = (scope, ask, baseAddress) => {
   const base = () => baseAddress || (scope.document && scope.document.baseURI) || scope.location.href;
   const aborted = () => new DOMException("The operation was aborted.", "AbortError");
 
-  /** A request's body as bytes, and the content type it implies. */
+  /** A request body as bytes, and the content type that the body's type implies. */
   const bodyOf = async (body) => {
     if (body === undefined || body === null) return { bytes: null, type: null };
     if (typeof body === "string") return { bytes: new TextEncoder().encode(body).buffer, type: "text/plain;charset=UTF-8" };
@@ -33,7 +35,7 @@ var __installNet = (scope, ask, baseAddress) => {
     if (body instanceof scope.URLSearchParams) {
       return { bytes: new TextEncoder().encode(body.toString()).buffer, type: "application/x-www-form-urlencoded;charset=UTF-8" };
     }
-    if (scope.FormData && body instanceof scope.FormData) { // encoded as a browser would: multipart with a boundary
+    if (scope.FormData && body instanceof scope.FormData) { // multipart with a boundary, as a browser encodes it
       const encoded = new NativeResponse(body);
       return { bytes: await encoded.arrayBuffer(), type: encoded.headers.get("content-type") };
     }
@@ -43,7 +45,7 @@ var __installNet = (scope, ask, baseAddress) => {
     return { bytes: new TextEncoder().encode(String(body)).buffer, type: "text/plain;charset=UTF-8" };
   };
 
-  /** A response as a browser gives it: its address, whether it was redirected, and clones that keep both. */
+  /** Sets url and redirected on a response as a browser does, and makes clone() return clones that keep both. */
   const dressed = (response, url, redirected) => {
     Object.defineProperty(response, "url", { value: url });
     Object.defineProperty(response, "redirected", { value: redirected });
@@ -52,7 +54,7 @@ var __installNet = (scope, ask, baseAddress) => {
     return response;
   };
 
-  /** fetch(), through the relay; blob: and data: addresses are the page's own and are read here. */
+  /** fetch() through the relay. blob: and data: URLs belong to the page and are read with the native fetch. */
   const fetch = async (input, init) => {
     const request = input instanceof NativeRequest ? input : null;
     const options = init || {};
@@ -61,7 +63,7 @@ var __installNet = (scope, ask, baseAddress) => {
     try {
       url = new URL(url, base()).href;
     } catch {
-      throw new TypeError("Failed to fetch: " + JSON.stringify(url) + " is not a web address: fetch() needs a whole one (https://…); fs.readFile(path) reads a file of the session.");
+      throw new TypeError("fetch() requires an absolute HTTP(S) URL. Use fs.readFile(path) for session files.");
     }
     if (/^(blob|data):/i.test(url) && nativeFetch) return nativeFetch(request || url, init);
     if (signal && signal.aborted) throw signal.reason !== undefined ? signal.reason : aborted();
@@ -82,7 +84,7 @@ var __installNet = (scope, ask, baseAddress) => {
           (error) => { signal.removeEventListener("abort", stop); reject(error); });
       }) : asked);
     } catch (error) {
-      if (signal && signal.aborted && error === signal.reason) throw error; // AbortError, TimeoutError, or what abort() was given
+      if (signal && signal.aborted && error === signal.reason) throw error; // AbortError, TimeoutError, or the abort() reason
       if (error && error.name === "AbortError") throw error;
       throw new TypeError("Failed to fetch " + url + ": " + (error && error.message ? error.message : String(error)));
     }
@@ -93,7 +95,7 @@ var __installNet = (scope, ask, baseAddress) => {
     return dressed(response, got.url || url, Boolean(got.url && got.url !== url));
   };
 
-  /** XMLHttpRequest, asynchronous, on top of fetch (a synchronous one cannot be: it says so). */
+  /** XMLHttpRequest, asynchronous only, built on fetch. open() with async false throws an error that says so. */
   const EVENTS = ["readystatechange", "load", "error", "abort", "loadend", "loadstart", "progress", "timeout"];
   class XMLHttpRequest extends EventTarget {
     constructor() {
@@ -117,7 +119,7 @@ var __installNet = (scope, ask, baseAddress) => {
     }
     open(method, url, async = true) {
       if (async === false) throw new Error("A synchronous XMLHttpRequest cannot be made here: use async (the default) or fetch().");
-      this._sent++; // a request still under way is over: its answer is dropped
+      this._sent++; // ends a request still in progress; its response is discarded
       if (this._stop) this._stop.abort();
       this._stop = null;
       this._answer = null; this.status = 0; this.statusText = ""; this.response = null; this.responseText = ""; this.responseURL = "";
@@ -152,7 +154,7 @@ var __installNet = (scope, ask, baseAddress) => {
         this._fire(type);
         this._fire("loadend");
       }
-      if (type === "abort") this.readyState = 0; // a timeout stays DONE, as in a browser
+      if (type === "abort") this.readyState = 0; // after a timeout, readyState stays DONE, as in a browser
     }
     abort() { this._end("abort"); }
     send(body) {
@@ -212,18 +214,19 @@ var __installNet = (scope, ask, baseAddress) => {
     Object.defineProperty(XMLHttpRequest.prototype, name, { value });
   }
 
-  // Modules by address (import("https://…") and what they import): each fetched through the relay, and its import
-  // specifiers (found with __scan, scan.js) rewritten to the blob: addresses of the modules it imports, depth first;
-  // its import() calls load lazily, from its own address; import.meta.url is its address. An import map in the page
-  // resolves bare names. A module that imports one still loading (a cycle) keeps that one's address, which an import
-  // map in the page then names (a worker has no import maps: there it fails, and says so).
-  const modules = new Map(); // address -> Promise<blob: address>
-  const texts = new Map(); // address -> Promise<{code, from}>, fetched ahead
-  const blobs = new Map(); // address -> blob: address, once made
+  // Modules by URL (import("https://…") and the modules it imports). Each module is fetched through the relay, and
+  // its import specifiers (found with __scan, scan.js) are rewritten to the blob: URLs of the modules it imports,
+  // loaded depth first. Its import() calls load lazily, resolved against its own URL, and import.meta.url is its own
+  // URL. An import map in the page resolves bare specifiers. When a module imports a module that is still loading (a
+  // cycle), the specifier keeps that module's URL, and an import map added to the page maps it. A worker has no
+  // import maps, so a cycle there fails with an error that says so.
+  const modules = new Map(); // URL -> Promise<blob: URL>
+  const texts = new Map(); // URL -> Promise<{code, from}>, fetched in advance
+  const blobs = new Map(); // URL -> blob: URL, once created
   const cyclic = new Set();
   const mapped = new Set();
   const pending = new Set(); // modules still loading
-  const waitsOn = new Map(); // module -> the modules it waits for now
+  const waitsOn = new Map(); // module -> the modules it currently waits for
   const reaches = (from, to, seen = new Set()) => {
     if (from === to) return true;
     if (seen.has(from)) return false;
@@ -245,7 +248,7 @@ var __installNet = (scope, ask, baseAddress) => {
     }
     return map;
   };
-  /** A specifier through one table of an import map (exact, or the longest prefix ending in /), or null. */
+  /** Resolves a specifier with one table of an import map (exact match, or the longest prefix ending in /), or null. */
   const through = (table, spec) => {
     if (Object.hasOwn(table, spec)) return new URL(table[spec], base()).href;
     for (const key of Object.keys(table).sort((a, b) => b.length - a.length)) {
@@ -255,7 +258,7 @@ var __installNet = (scope, ask, baseAddress) => {
   };
   const resolve = (spec, from) => {
     const map = mapOf();
-    // the scopes the importing module is in, the narrowest first; then the map's imports
+    // the scopes that contain the importing module, narrowest first; then the map's imports
     for (const key of Object.keys(map.scopes).sort((a, b) => b.length - a.length)) {
       let prefix = key;
       try { prefix = new URL(key, base()).href; } catch {}
@@ -269,10 +272,11 @@ var __installNet = (scope, ask, baseAddress) => {
       try {
         return new URL(spec, from).href;
       } catch {
-        return null; // relative to a blob: address: there is nothing to resolve it against
+        return null; // relative to a blob: URL, which cannot serve as a base URL
       }
     }
-    // a bare name with no map ("lodash", "d3@7", "@scope/name/sub"): the npm package of that name, from esm.sh
+    // a bare specifier without a mapping ("lodash", "d3@7", "@scope/name/sub") resolves to the npm package of that
+    // name on esm.sh
     return /^(@[\w.-]+\/)?[\w.-]+(@[\w.^~<>=-]+)?(\/[\w./@-]*)?$/.test(spec) ? "https://esm.sh/" + spec : null;
   };
   const textOf = (url) => {
@@ -316,7 +320,8 @@ var __installNet = (scope, ask, baseAddress) => {
     for (const [start, end, text] of edits) out = out.slice(0, start) + text + out.slice(end);
     return out;
   };
-  const finals = new Map(); // final address (after redirects) -> Promise<blob:>: one module, however it was asked for
+  // final URL (after redirects) -> Promise<blob: URL>, so that a module requested by several URLs loads once
+  const finals = new Map();
   const load = (url, chain = [], forWorker = false) => {
     const requester = chain[chain.length - 1];
     if (chain.includes(url) || (requester && pending.has(url) && reaches(url, requester))) {
@@ -324,16 +329,16 @@ var __installNet = (scope, ask, baseAddress) => {
       if (!scope.document || forWorker) return Promise.reject(new Error("The module " + url + " imports itself in a circle (" + circle
         + "), which cannot be loaded in a worker here: use a bundled build (esm.sh, or jsdelivr's +esm)."));
       cyclic.add(url);
-      return Promise.resolve(url); // keeps its address: the page's import map names it (mapCycles)
+      return Promise.resolve(url); // the specifier keeps the module's URL; the page's import map maps it (mapCycles)
     }
     let promise = modules.get(url);
     if (promise) return promise;
     pending.add(url);
     promise = (async () => {
       const { code, from, type } = await textOf(url);
-      if (from !== url && finals.has(from)) return finals.get(from); // the same module under another address
+      if (from !== url && finals.has(from)) return finals.get(from); // the same module, requested by another URL
       if (from !== url) finals.set(from, promise);
-      if (/json/.test(type) || /css/.test(type)) { // a JSON or CSS module (import … with { type: "json" }): as it is
+      if (/json/.test(type) || /css/.test(type)) { // a JSON or CSS module (import … with { type: "json" }), unchanged
         return URL.createObjectURL(new Blob([code], { type: /json/.test(type) ? "application/json" : "text/css" }));
       }
       const out = await rewrite(code, from, [...chain, url], forWorker);
@@ -345,7 +350,7 @@ var __installNet = (scope, ask, baseAddress) => {
     promise.then(() => pending.delete(url), () => { pending.delete(url); modules.delete(url); });
     return promise;
   };
-  /** The modules that close a cycle, named by an import map: {address: blob: address} (for the page's own map). */
+  /** The modules that close a cycle, as import map entries {URL: blob: URL} for the page's own import map. */
   const cycleImports = () => {
     const imports = {};
     for (const url of cyclic) if (blobs.has(url) && !mapped.has(url)) imports[url] = blobs.get(url);
@@ -368,7 +373,7 @@ var __installNet = (scope, ask, baseAddress) => {
     mapCycles();
     return import(blob);
   };
-  /** An inline module script: its source with its imports loaded and rewritten. */
+  /** The source of an inline module script, with its imports loaded and rewritten. */
   const moduleSource = (code) => rewrite(code, base(), []);
 
   const sendBeacon = (url, data) => {
@@ -388,7 +393,7 @@ var __installNet = (scope, ask, baseAddress) => {
     try { Object.defineProperty(scope.navigator, "sendBeacon", { value: sendBeacon, configurable: true }); } catch {}
   }
   scope.__import = (spec, options) => importModule(spec);
-  const metas = new Map(); // a module's import.meta: its address, and resolve() from there
+  const metas = new Map(); // import.meta per module: its url, and resolve() relative to that URL
   scope.__importMeta = (from) => {
     if (!metas.has(from)) metas.set(from, { url: from, resolve: (spec) => resolve(String(spec), from) || new URL(String(spec), from).href });
     return metas.get(from);
@@ -399,9 +404,9 @@ var __installNet = (scope, ask, baseAddress) => {
 };
 
 /**
- * CSS with its url() and @import loaded through the relay (fonts, pictures, more CSS), relative to `from`. A url()
- * becomes "blob:…#<its address>": the blob: address loads, and code that reads the address back from the style to
- * find its folder (Leaflet's marker icons) finds it after the # (see __meant).
+ * CSS with its url() and @import targets (fonts, images, more CSS) loaded through the relay, resolved relative to
+ * `from`. A url() becomes "blob:…#<original URL>". The browser loads the blob: URL, and code that reads the URL back
+ * from the style to find its directory (Leaflet's marker icons) finds the original URL after the # (see __meant).
  */
 var __cssLoaded = async (css, from, blobOf, note = () => {}) => {
   const urls = new Set();
@@ -416,20 +421,20 @@ var __cssLoaded = async (css, from, blobOf, note = () => {}) => {
       const isCss = new RegExp("@import\\s+[\"']" + raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "[\"']").test(css)
         || /\.css(\?|$)/i.test(target);
       note(target);
-      const hash = new URL(target).hash; // a sprite's #id stays; else the address itself follows the #
+      const hash = new URL(target).hash; // a sprite's #id is kept; otherwise the original URL follows the #
       done.set(raw, (await blobOf(target, isCss ? "css" : "")) + (isCss ? "" : hash || "#" + target));
-    } catch { /* left as it was: it fails as a blocked load */ }
+    } catch { /* left unchanged; it fails as a blocked load */ }
   }
   return css.replace(/url\(\s*(["']?)([^"')]+)\1\s*\)/g, (whole, quote, raw) => (done.has(raw) ? "url(" + quote + done.get(raw) + quote + ")" : whole))
     .replace(/@import\s+(["'])([^"']+)\1/g, (whole, quote, raw) => (done.has(raw) ? "@import " + quote + done.get(raw) + quote : whole));
 };
 
-/** The blob: address of something by address, loaded through the relay once (CSS rewritten as above). */
+/** The blob: URL for a resource URL, loaded through the relay only once (CSS rewritten as above). */
 var __blobber = (net, base, note = () => {}) => {
   const cache = new Map();
   const blobOf = (url, kind = "", chain = []) => {
     const key = kind + " " + url;
-    if (kind === "css" && chain.includes(url)) { // a stylesheet that imports itself: that @import is empty, as a browser takes it
+    if (kind === "css" && chain.includes(url)) { // a stylesheet that imports itself gets an empty @import, as in a browser
       return Promise.resolve(URL.createObjectURL(new Blob([""], { type: "text/css" })));
     }
     let promise = cache.get(key);
@@ -444,7 +449,7 @@ var __blobber = (net, base, note = () => {}) => {
             (target, sort) => blobOf(target, sort, [...chain, url]), note);
           return URL.createObjectURL(new Blob([css], { type: "text/css" }));
         }
-        if (kind === "script") { // a classic script's import() loads from its own address
+        if (kind === "script") { // import() in a classic script resolves against the script's own URL
           const code = await response.text();
           const own = __mayImport(code) ? __rewriteImports(code, "__importFrom(" + JSON.stringify(response.url || url) + ")") : code;
           return URL.createObjectURL(new Blob([own + "\n//# sourceURL=" + (response.url || url)], { type: "text/javascript" }));
@@ -461,16 +466,16 @@ var __blobber = (net, base, note = () => {}) => {
 };
 
 /**
- * The first script of a worker an app starts (see __installPage): it holds the app's messages until the app's
- * script runs, gets the port for its requests and the script to run, puts in the net (with the script's address as
- * the base of relative addresses), and runs the script.
+ * The first script of a worker that an app starts (see __installPage). It holds back messages from the app until the
+ * app's worker script runs, receives the port for its requests and the script to run, calls __installNet (with the
+ * script's URL as the base for relative URLs), and runs the script.
  */
 var __workerBoot = function workerBoot() {
   const queue = [];
   let started = false;
   let begun = false;
   self.addEventListener("message", (event) => {
-    if (started) return; // the app's own listeners have it
+    if (started) return; // the app's own listeners receive it
     event.stopImmediatePropagation();
     if (!begun && event.data && event.data.__shimWorker === 1 && event.ports.length === 1) begin(event);
     else queue.push(event);
@@ -520,23 +525,36 @@ var __workerBoot = function workerBoot() {
   };
 };
 
-/** The address a "blob:…#https://…" address of __cssLoaded stands for (null for any other). */
+/** The original URL in a "blob:…#https://…" URL made by __cssLoaded (null for any other value). */
 var __meant = (value) => {
   const match = /^blob:[^#]+#(https?:\/\/.+)$/i.exec(String(value || "").trim());
   return match ? match[1] : null;
 };
 
-/** Whether an address leads off the page (a web address, not a blob:, data: or #fragment). */
 /**
- * A link that only hints at what to load ahead (prefetch, or preload of anything but a stylesheet): nothing is loaded
- * for it here, since what it names is loaded when the page uses it (else it would load twice, through the relay).
+ * What a <link> loads, determined by its rel tokens (and by as, for preload). Used by the rewrite before the page is
+ * written and by every later path (property, setAttribute, observer), so that all of them decide the same way.
+ *   "css"     a stylesheet (not an alternate one, which a browser does not apply by default), or a preload as=style
+ *   "module"  a modulepreload
+ *   ""        an icon (icon, shortcut icon, apple-touch-icon)
+ *   "hint"    prefetch, dns-prefetch, preconnect, or a preload of anything else. Nothing is loaded; the resource it
+ *             names loads when the page uses it.
+ *   null      anything else (alternate, canonical, manifest, no rel). Nothing is loaded.
+ * A link that loads nothing also has no off-page URL in its href, because the browser would request that URL (a
+ * manifest, or after a later change of rel or as) and report it as blocked. The URL is stored in data-shim-href
+ * (__installPage reads it from there), so the link loads if the page later makes it a stylesheet.
  */
-var __linkHint = (link) => {
-  const rel = String(link.rel || link.getAttribute("rel") || "").toLowerCase();
-  return /(^|\s)(prefetch|dns-prefetch|preconnect)(\s|$)/.test(rel)
-    || (/(^|\s)preload(\s|$)/.test(rel) && String(link.getAttribute("as") || "").toLowerCase() !== "style");
+var __linkLoad = (link) => {
+  const rel = String(link.getAttribute("rel") || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (rel.includes("stylesheet")) return rel.includes("alternate") ? null : "css";
+  if (rel.includes("modulepreload")) return "module";
+  if (rel.includes("preload")) return String(link.getAttribute("as") || "").trim().toLowerCase() === "style" ? "css" : "hint";
+  if (rel.includes("prefetch") || rel.includes("dns-prefetch") || rel.includes("preconnect")) return "hint";
+  if (rel.includes("icon") || rel.includes("apple-touch-icon")) return "";
+  return null;
 };
 
+/** Whether a value is a URL off the page (an http(s) URL, not a blob:, data: or #fragment). */
 var __offPage = (value, base) => {
   if (!value || /^(blob|data|javascript|about|#|%23)/i.test(String(value).trim())) return false;
   try {
@@ -547,14 +565,14 @@ var __offPage = (value, base) => {
 };
 
 /**
- * Before an app's HTML is written: what it names by address (scripts, modules, styles, pictures, media, icons,
- * inline CSS), loaded through the relay and named by blob: addresses, so it all works and scripts keep their order.
- * Returns the HTML unchanged if it names nothing.
+ * Runs before an app's HTML is written. The resources it names by URL (scripts, modules, styles, images, media,
+ * icons, inline CSS) are loaded through the relay and replaced with blob: URLs, so that they load and scripts keep
+ * their order. Returns the HTML unchanged if nothing was replaced.
  */
 var __rewritePage = async (html, net, base) => {
   const page = new DOMParser().parseFromString(html, "text/html");
-  // A <base href> of the page's own (a site's page, saved with the address it came from) is where its relative
-  // addresses lead, as in a browser.
+  // The page's own <base href> (a site's page saved with the URL it came from) is the base for its relative URLs, as
+  // in a browser.
   const own = page.querySelector("base[href]");
   if (own) {
     try {
@@ -580,30 +598,30 @@ var __rewritePage = async (html, net, base) => {
     if (!__offPage(value, base)) return;
     try {
       const url = new URL(value, base).href;
-      // a script keeps its own address to read (__installPage: its src is that address, not the blob's), as code
-      // that finds where it came from (webpack's chunks, from document.currentScript.src) needs
+      // a script stores its original URL, which its src property returns (__installPage) instead of the blob: URL;
+      // code that derives URLs from its own location (webpack's chunks, from document.currentScript.src) needs it
       if (element.localName === "script") element.setAttribute("data-shim-src", url);
-      // its integrity hash is of what the site sent, not of the copy that runs here (a script gets its own address
-      // added, and its import() calls rewritten): the check would refuse it
+      // the integrity hash covers what the site sent, not the copy that runs here (a script gets its own URL
+      // appended and its import() calls rewritten), so the check would reject it
       element.removeAttribute("integrity");
       element.setAttribute(attribute, await blobOf(url, kind));
       changed = true;
-    } catch { /* left as it was: it fails as a blocked load, and the report says so */ }
+    } catch { /* left unchanged; it fails as a blocked load, and the report lists it */ }
   };
   for (const script of page.querySelectorAll("script")) {
     const type = (script.getAttribute("type") || "").trim().toLowerCase();
-    if (type === "importmap" || !JS.test(type)) continue; // data (JSON, templates, text): not code
+    if (type === "importmap" || !JS.test(type)) continue; // data (JSON, templates, text), not code
     if (script.hasAttribute("src")) await swap(script, "src", type === "module" ? "module" : "script");
     else if (type === "module") {
       const before = script.textContent;
       try {
         script.textContent = await net.moduleSource(before);
-      } catch { /* left as it is: it fails when it runs, and the report says why */ }
+      } catch { /* left unchanged; it fails when it runs, and the report shows the error */ }
       if (script.textContent !== before) changed = true;
     } else {
       let text = script.textContent || "";
-      // document.write of a script element with src="https://…": what it names is loaded first, so the script it writes runs
-      // where it is written, in order
+      // document.write of a script element with src="https://…": the named script is loaded first, so the written
+      // script runs at the place where it is written, in order
       if (/document\s*\.\s*write/.test(text)) {
         for (const match of [...text.matchAll(/src\s*=\s*\\?["']?(https?:\/\/[^"'\\\s>]+)/gi)]) {
           try {
@@ -618,9 +636,9 @@ var __rewritePage = async (html, net, base) => {
       }
     }
   }
-  // The rest (styles, pictures, sound, video, icons) loads side by side: each changes only its own element, and the
-  // page's order is in its scripts, loaded above one by one. (The page passes at most a few requests to the relay at
-  // a time; the rest wait their turn there.)
+  // The remaining resources (styles, images, audio, video, icons) load in parallel. Each changes only its own
+  // element, and the page's order depends only on its scripts, which are loaded one by one above. The page sends at
+  // most a few requests to the relay at a time; the others wait in the page's queue.
   const tasks = [];
   const XLINK = "http://www.w3.org/1999/xlink";
   for (const image of page.querySelectorAll("image")) {
@@ -635,23 +653,23 @@ var __rewritePage = async (html, net, base) => {
     }
   }
   for (const link of page.querySelectorAll('link[href]')) {
-    const rel = (link.getAttribute("rel") || "").toLowerCase();
-    if (/stylesheet/.test(rel)) tasks.push(swap(link, "href", "css"));
-    else if (/modulepreload/.test(rel)) await swap(link, "href", "module"); // modules one by one, as above
-    else if (__linkHint(link)) { // a hint to load ahead: what it names loads when it is used (a style it becomes, below)
+    const kind = __linkLoad(link);
+    if (kind === "module") await swap(link, "href", "module"); // modules load one by one, as above
+    else if (kind === "hint" || kind === null) {
+      const value = link.getAttribute("href");
+      if (kind === null && !__offPage(value, base)) continue; // a URL on the page itself is left unchanged
+      if (__offPage(value, base)) link.setAttribute("data-shim-href", new URL(value, base).href);
       link.removeAttribute("href");
       link.removeAttribute("imagesrcset");
       changed = true;
-    } else if (/(^|\s)preload(\s|$)/.test(rel)) tasks.push(swap(link, "href", "css")); // as=style: it may become a stylesheet
-    else if (/(^|\s)(icon|shortcut|apple-touch-icon)(\s|$)/.test(rel)) tasks.push(swap(link, "href", ""));
-    // dns-prefetch, preconnect, canonical, alternate, manifest and the like load nothing a page shows
+    } else tasks.push(swap(link, "href", kind));
   }
   for (const element of page.querySelectorAll("img[src], audio[src], video[src], source[src], track[src], input[type=image][src], embed[src], object[data]")) {
-    if (element.hasAttribute("srcset")) continue; // its srcset (below) is what the browser shows
+    if (element.hasAttribute("srcset")) continue; // the browser shows the srcset image (handled below)
     tasks.push(swap(element, element.hasAttribute("src") ? "src" : "data", ""));
   }
   for (const element of page.querySelectorAll("video[poster]")) tasks.push(swap(element, "poster", ""));
-  // A picture offered in several sizes (srcset): the one a browser would take at a laptop's width, loaded alone.
+  // An image offered in several sizes (srcset): only the candidate a browser would choose at a laptop's width loads.
   for (const element of page.querySelectorAll("img[srcset], source[srcset]")) {
     const offers = element.getAttribute("srcset").split(/,\s+(?=\S)/).map((part) => part.trim().split(/\s+/))
       .filter(([url]) => url).map(([url, size = "1x"]) => ({ url, size, w: /w$/.test(size) ? parseFloat(size) : 0, x: /x$/.test(size) ? parseFloat(size) : 0 }));
@@ -686,7 +704,7 @@ var __rewritePage = async (html, net, base) => {
   }
   await Promise.all(tasks);
   if (__noRtc(globalThis, true)(page)) changed = true; // prerender, javascript: frames, srcdoc pages
-  // Modules that import each other in a circle: the page's import map names them (see __installNet)
+  // Modules that import each other in a cycle are mapped in the page's import map (see __installNet)
   const cycles = net.cycleImports();
   if (Object.keys(cycles).length) {
     let own = map;
@@ -707,29 +725,30 @@ var __rewritePage = async (html, net, base) => {
 };
 
 /**
- * An app's page while it runs: whatever it then sets to load by address (an element's src or href, a new Image or
- * Audio, a FontFace, a Worker, an element added with innerHTML, CSS put in a <style>) is loaded through the relay
- * and set to its blob: address. note(url) says which addresses went to the relay (so a blocked load of it that the
- * browser reports first is not counted as blocked).
+ * Runs in an app's page while it is open. Every resource the page sets to load by URL at runtime (an element's src
+ * or href, a new Image or Audio, a FontFace, a Worker, an element added with innerHTML, CSS put in a <style>) is
+ * loaded through the relay and set to its blob: URL. note(url) records which URLs were sent to the relay, so that a
+ * blocked load of such a URL, which the browser reports first, is not counted as blocked.
  */
 var __installPage = (win, net, note, shim) => {
   const base = () => win.document.baseURI;
   const blobOf = __blobber(net, base(), note);
-  /** What an address set by the app stands for: a web address to load, or null (it loads as it is). */
+  /** The URL to load through the relay for a value set by the app, or null (the value is used unchanged). */
   const wanted = (value) => {
     const meant = __meant(value);
     const target = meant || value;
     return __offPage(target, base()) ? new URL(target, base()).href : null;
   };
-  // kind: "script" | "module" | "css" | "", or a function of the element, asked once the code that set the address
-  // has run on (a script's type may be set after its src)
+  // kind is "script" | "module" | "css" | "", or a function of the element, called in a microtask after the code
+  // that set the URL (a script's type may be set after its src). Links are handled separately (linkGiven, below).
   const later = (element, url, kind, set) => {
-    note(url);
-    if (element.localName === "script") element.__shimSrc = url; // read back as its src (below)
+    if (element.localName === "script") element.__shimSrc = url; // returned by its src getter (below)
     if (element.hasAttribute && element.hasAttribute("integrity")) element.removeAttribute("integrity"); // as in __rewritePage
-    Promise.resolve().then(() => (element.localName === "link" && __linkHint(element) ? new Promise(() => {}) // a hint: nothing to load
-      : blobOf(url, typeof kind === "function" ? kind(element) : kind)))
-      .then((blob) => set.call(element, blob), () => { element.dispatchEvent(new Event("error")); });
+    Promise.resolve().then(() => {
+      const as = typeof kind === "function" ? kind(element) : kind;
+      note(url);
+      return blobOf(url, as);
+    }).then((blob) => set.call(element, blob), () => { element.dispatchEvent(new Event("error")); });
   };
   const hook = (proto, property, kind) => {
     const descriptor = proto && Object.getOwnPropertyDescriptor(proto, property);
@@ -741,11 +760,9 @@ var __installPage = (win, net, note, shim) => {
     } });
   };
   const scriptKind = (element) => ((element.type || "").trim().toLowerCase() === "module" ? "module" : "script");
-  const linkKind = (element) => (/stylesheet/i.test(element.rel || element.getAttribute("rel") || "") ? "css"
-    : /modulepreload/i.test(element.rel || "") ? "module" : "");
   hook(win.HTMLImageElement && win.HTMLImageElement.prototype, "src", "");
   hook(win.HTMLScriptElement && win.HTMLScriptElement.prototype, "src", scriptKind);
-  // A script's src reads as the address it was loaded from, not the blob: address it runs as.
+  // A script's src returns the URL it was loaded from, not the blob: URL it runs from.
   const scriptSrc = win.HTMLScriptElement && Object.getOwnPropertyDescriptor(win.HTMLScriptElement.prototype, "src");
   if (scriptSrc && scriptSrc.get) {
     Object.defineProperty(win.HTMLScriptElement.prototype, "src", { ...scriptSrc, get() {
@@ -757,8 +774,98 @@ var __installPage = (win, net, note, shim) => {
   hook(win.HTMLTrackElement && win.HTMLTrackElement.prototype, "src", "");
   hook(win.HTMLVideoElement && win.HTMLVideoElement.prototype, "poster", "");
   hook(win.HTMLInputElement && win.HTMLInputElement.prototype, "src", "");
-  hook(win.HTMLLinkElement && win.HTMLLinkElement.prototype, "href", linkKind);
-  // srcset: each candidate's address
+  // Links. The URL the page sets on a link is stored in addresses, separate from its href attribute, which holds
+  // the blob: URL it loads from, or nothing while it loads or when it loads nothing (__linkLoad). What it loads is
+  // decided in a microtask after the code that set the URL (that code may set rel and as after href), and again
+  // whenever its href, rel or as change in any way (a property, setAttribute, setAttributeNS, relList; the observer
+  // below). A load for a URL or kind the link no longer has is discarded, and its failure is not reported. Removing
+  // href clears the stored URL. The href property returns the URL the page set.
+  const setNative = win.Element.prototype.setAttribute;
+  const removeNative = win.Element.prototype.removeAttribute;
+  const addresses = new WeakMap(); // link -> the off-page URL the page set on it
+  const loaded = new WeakMap(); // link -> {url, kind, blob}: the blob: URL that this code set in its href
+  const loading = new WeakMap(); // link -> "kind url" of the load in progress
+  const linkAddress = (link) => addresses.get(link) || wanted(link.getAttribute("href")) || wanted(link.getAttribute("data-shim-href"));
+  /** Whether a load of `url` as `kind` still matches the link's current URL and kind. */
+  const linkWants = (link, url, kind) => linkAddress(link) === url && __linkLoad(link) === kind;
+  const linkSettle = (link) => {
+    const url = linkAddress(link);
+    if (!url) return;
+    addresses.set(link, url);
+    const kind = __linkLoad(link);
+    const now = loaded.get(link);
+    const holds = now && now.url === url && link.getAttribute("href") === now.blob;
+    if (kind === "hint" || kind === null) { // loads nothing: no URL in its href and no load in progress
+      loading.delete(link);
+      if (link.hasAttribute("href") && (holds || wanted(link.getAttribute("href")))) removeNative.call(link, "href");
+      loaded.delete(link);
+      return;
+    }
+    if (holds && now.kind === kind) return;
+    const key = `${kind} ${url}`;
+    if (loading.get(link) === key) return;
+    loading.set(link, key);
+    if (link.hasAttribute("integrity")) link.removeAttribute("integrity"); // as in __rewritePage
+    note(url);
+    blobOf(url, kind).then((blob) => {
+      if (loading.get(link) !== key) return; // another load for this link started since, or this load was discarded
+      loading.delete(link);
+      if (!linkWants(link, url, kind)) return; // the link changed in the meantime
+      loaded.set(link, { url, kind, blob });
+      setNative.call(link, "href", blob);
+    }, () => {
+      if (loading.get(link) !== key) return;
+      loading.delete(link);
+      if (linkWants(link, url, kind)) link.dispatchEvent(new Event("error"));
+    });
+  };
+  /** Called when the page removes a link's URL. Clears the stored URL and any load in progress. */
+  const linkForget = (link) => {
+    addresses.delete(link);
+    loading.delete(link);
+    loaded.delete(link);
+    removeNative.call(link, "data-shim-href");
+  };
+  /** Called when the page sets a link's URL (its href property, setAttribute). */
+  const linkGiven = (link, value) => {
+    const url = wanted(value);
+    if (!url) { // a URL on the page itself, or none: set unchanged
+      linkForget(link);
+      return setNative.call(link, "href", value);
+    }
+    addresses.set(link, url);
+    Promise.resolve().then(() => linkSettle(link));
+  };
+  const linkHref = win.HTMLLinkElement && Object.getOwnPropertyDescriptor(win.HTMLLinkElement.prototype, "href");
+  if (linkHref && linkHref.set) {
+    Object.defineProperty(win.HTMLLinkElement.prototype, "href", { ...linkHref, get() {
+      return linkAddress(this) || linkHref.get.call(this);
+    }, set(value) {
+      linkGiven(this, value);
+    } });
+  }
+  win.Element.prototype.removeAttribute = function (name) {
+    if (this.localName === "link" && String(name).toLowerCase() === "href") linkForget(this);
+    return removeNative.call(this, name);
+  };
+  const removeNativeNS = win.Element.prototype.removeAttributeNS;
+  win.Element.prototype.removeAttributeNS = function (ns, name) {
+    if (this.localName === "link" && (ns === null || ns === "") && String(name) === "href") linkForget(this);
+    return removeNativeNS.call(this, ns, name);
+  };
+  // toggleAttribute("href") on a link: the href the page sees (its stored URL, also while the native href is empty)
+  // is removed the same way as by removeAttribute; adding one adds an empty href, as the browser does
+  const toggleNative = win.Element.prototype.toggleAttribute;
+  win.Element.prototype.toggleAttribute = function (name, ...force) {
+    if (this.localName !== "link" || String(name).toLowerCase() !== "href") return toggleNative.call(this, name, ...force);
+    const has = this.hasAttribute("href") || Boolean(linkAddress(this));
+    if (has && force[0] !== true) {
+      this.removeAttribute("href");
+      return false;
+    }
+    return has ? true : toggleNative.call(this, name, ...force);
+  };
+  // srcset: the URL of each candidate
   const srcsetWanted = (value) => String(value).split(",").some((part) => wanted(part.trim().split(/\s+/)[0]));
   const srcsetLater = (element, value, set) => {
     Promise.all(String(value).split(",").map(async (part) => {
@@ -777,7 +884,7 @@ var __installPage = (win, net, note, shim) => {
       else descriptor.set.call(this, value);
     } });
   }
-  // CSS set from code: a declaration's url() loaded first, then set
+  // CSS set from code: the url() targets of a declaration are loaded first, then the declaration is set
   const cssLater = (css, apply) => {
     __cssLoaded(String(css), base(), blobOf, note).then(apply, () => {});
   };
@@ -797,7 +904,7 @@ var __installPage = (win, net, note, shim) => {
       if (!descriptor || !descriptor.set) continue;
       Object.defineProperty(declaration, property, { ...descriptor, set(value) {
         if (!offCss(value)) return descriptor.set.call(this, value);
-        if (property === "cssText") descriptor.set.call(this, value); // the rest of it at once
+        if (property === "cssText") descriptor.set.call(this, value); // sets the other declarations immediately
         cssLater(value, (css) => descriptor.set.call(this, css));
       } });
     }
@@ -838,11 +945,9 @@ var __installPage = (win, net, note, shim) => {
     const tag = this.localName;
     if ((attribute === "src" || attribute === "href" || attribute === "poster")
       && /^(img|script|link|audio|video|source|track|embed|input|image)$/i.test(tag)) {
+      if (tag === "link" && attribute === "href") return linkGiven(this, value);
       const url = wanted(value);
-      if (url) {
-        const kind = tag === "script" ? scriptKind : tag === "link" ? linkKind : "";
-        return later(this, url, kind, function (blob) { setAttribute.call(this, name, blob); });
-      }
+      if (url) return later(this, url, tag === "script" ? scriptKind : "", function (blob) { setAttribute.call(this, name, blob); });
     }
     if (attribute === "srcset" && (tag === "img" || tag === "source") && srcsetWanted(value)) {
       return srcsetLater(this, value, function (list) { setAttribute.call(this, name, list); });
@@ -855,15 +960,18 @@ var __installPage = (win, net, note, shim) => {
   };
   const setAttributeNS = win.Element.prototype.setAttributeNS;
   win.Element.prototype.setAttributeNS = function (ns, name, value) {
+    // no namespace and a lower-case name without a prefix: the same attribute that setAttribute sets, so it goes
+    // through the same hooks
+    if ((ns === null || ns === "") && /^[a-z][a-z0-9-]*$/.test(String(name))) return win.Element.prototype.setAttribute.call(this, name, value);
     if (ns === XLINK && /(^|:)href$/i.test(String(name)) && this.localName === "image") {
       const url = wanted(value);
       if (url) return later(this, url, "", function (blob) { setAttributeNS.call(this, ns, name, blob); });
     }
     return setAttributeNS.call(this, ns, name, value);
   };
-  // Elements added later with an address in them (innerHTML, document.write): the browser has already refused them;
-  // they are loaded again from their blob: address. A script the page writes while it loads
-  // (document.write of a script element with a src) runs as a new script element (after the scripts already there).
+  // Elements added later with a URL in them (innerHTML, document.write): the browser has already blocked their
+  // loads, so they are loaded again from a blob: URL. A script the page writes while it is loading (document.write
+  // of a script element with a src) is replaced by a new script element, which runs after the scripts already there.
   const restyle = (style) => {
     if (style.__shimCss === style.textContent) return;
     const css = style.textContent || "";
@@ -875,6 +983,25 @@ var __installPage = (win, net, note, shim) => {
   };
   new win.MutationObserver((changes) => {
     for (const change of changes) {
+      if (change.type === "attributes") { // a link's href, rel or as (attributeFilter), changed through any API
+        const link = change.target;
+        if (link.localName !== "link") continue;
+        if (change.attributeName === "href") {
+          const value = link.getAttribute("href");
+          const now = loaded.get(link);
+          // null: removed by this code (a link that loads nothing) or by the page (removeAttribute cleared it);
+          // now.blob: set by this code
+          if (value === null || (now && value === now.blob)) continue;
+          const url = wanted(value);
+          if (!url) { // a URL on the page itself
+            linkForget(link);
+            continue;
+          }
+          addresses.set(link, url);
+        }
+        linkSettle(link);
+        continue;
+      }
       if (change.type === "characterData") {
         const parent = change.target.parentNode;
         if (parent && parent.localName === "style") restyle(parent);
@@ -887,7 +1014,11 @@ var __installPage = (win, net, note, shim) => {
           if (element.localName === "style") { restyle(element); continue; }
           if (element.hasAttribute("style") && offCss(element.getAttribute("style"))) element.setAttribute("style", element.getAttribute("style"));
           if (element.hasAttribute("srcset") && srcsetWanted(element.getAttribute("srcset"))) element.setAttribute("srcset", element.getAttribute("srcset"));
-          const attribute = element.localName === "link" || element.localName === "image" ? "href" : "src";
+          if (element.localName === "link") {
+            linkSettle(element);
+            continue;
+          }
+          const attribute = element.localName === "image" ? "href" : "src";
           const value = element.getAttribute(attribute) || (element.localName === "image" ? element.getAttributeNS(XLINK, "href") : null);
           if (!wanted(value)) continue;
           if (element.localName === "script" && win.document.readyState === "loading" && !element.__shimFresh) {
@@ -903,7 +1034,8 @@ var __installPage = (win, net, note, shim) => {
         }
       }
     }
-  }).observe(win.document.documentElement, { childList: true, subtree: true, characterData: true });
+  }).observe(win.document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true,
+    attributeFilter: ["href", "rel", "as"] });
   const NativeAudio = win.Audio;
   if (NativeAudio) {
     win.Audio = function Audio(src) {
@@ -913,11 +1045,11 @@ var __installPage = (win, net, note, shim) => {
     };
     win.Audio.prototype = NativeAudio.prototype;
   }
-  // new FontFace(family, "url(https://…)"): a real FontFace at once; load() and document.fonts.add() use the one
-  // made from the loaded font when it is there.
+  // new FontFace(family, "url(https://…)") returns a real FontFace immediately; load() and document.fonts.add() use
+  // the FontFace created from the loaded font once it exists.
   const NativeFontFace = win.FontFace;
   if (NativeFontFace) {
-    const real = new WeakMap(); // the face handed out -> Promise of the face that loads
+    const real = new WeakMap(); // the face returned to the app -> Promise of the face that loads
     win.FontFace = function FontFace(family, source, descriptors) {
       if (typeof source !== "string" || !offCss(source)) return new NativeFontFace(family, source, descriptors);
       const face = new NativeFontFace(family, "local(\"shim pending font\")", descriptors);
@@ -926,7 +1058,7 @@ var __installPage = (win, net, note, shim) => {
         done.load().then(() => resolve(done), reject);
       }));
       real.set(face, loaded);
-      let status = "unloaded"; // that of the face that loads
+      let status = "unloaded"; // the status of the face that loads
       loaded.then(() => { status = "loaded"; }, () => { status = "error"; });
       Object.defineProperty(face, "status", { get: () => status });
       Object.defineProperty(face, "load", { value: () => { status = status === "unloaded" ? "loading" : status; return loaded.then(() => face); } });
@@ -957,9 +1089,10 @@ var __installPage = (win, net, note, shim) => {
       };
     }
   }
-  // Workers: each one the app starts runs a small classic script first (this file, with its requests handed to this
-  // page over a port of its own), then the app's script: a classic one (importScripts of addresses it names in quotes
-  // is loaded beforehand), or a module through the same loader as the page's. The app gets a real Worker.
+  // Workers: each worker the app starts first runs a small classic script (this file, which sends its requests to
+  // this page over its own port), then the app's script. For a classic script, the URLs it passes to importScripts
+  // in quotes are loaded in advance; a module goes through the same loader as the page's modules. The app gets a
+  // real Worker.
   const NativeWorker = win.Worker;
   if (NativeWorker && typeof shim === "string" && shim) {
     let boot = null;
@@ -978,10 +1111,10 @@ var __installPage = (win, net, note, shim) => {
         if (isModule) return { kind: "module", url: await net.load(address, [], true), preloaded: {}, from: address };
         const response = await net.fetch(address);
         if (!response.ok) throw new Error("HTTP " + response.status + " from worker script " + address);
-        const from = response.url || address; // after redirects: what its relative addresses are relative to
+        const from = response.url || address; // after redirects: the base for its relative URLs
         const code = await response.text();
         const preloaded = {};
-        // importScripts("…") written in quotes, in the script and in the scripts it imports: loaded beforehand
+        // importScripts("…") with quoted URLs, in the script and in the scripts it imports, loaded in advance
         const preload = async (text, base) => {
           for (const call of text.matchAll(/\bimportScripts\s*\(([^)]*)\)/g)) {
             for (const literal of call[1].matchAll(/(["'])([^"'\n]+)\1/g)) {
@@ -1015,10 +1148,11 @@ var __installPage = (win, net, note, shim) => {
 };
 
 /**
- * WebRTC (RTCPeerConnection) opens connections of its own, which no policy of the frame can forbid (Chromium has no
- * CSP for it) and the relay cannot carry: it is taken away. A frame the app makes inside its page has an origin of
- * its own, which the app cannot reach into; of those, only a srcdoc page can run scripts (the policy refuses frames
- * by address, and javascript: into another origin does not run), so each srcdoc page gets this function first.
+ * WebRTC (RTCPeerConnection) opens its own connections, which no CSP of the frame can forbid (Chromium has no CSP
+ * directive for it) and which the relay cannot carry, so it is removed. A frame that the app creates inside its page
+ * has its own origin, which the app cannot access. Of those frames, only a srcdoc page can run scripts (the CSP
+ * blocks frames loaded by URL, and javascript: into another origin does not run), so this function is inserted at
+ * the start of each srcdoc page.
  */
 var __noRtc = function noRtc(win, justTidy) {
   const NAMES = ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "RTCIceTransport",
@@ -1032,10 +1166,11 @@ var __noRtc = function noRtc(win, justTidy) {
   const PATCH = "<" + "script>(" + noRtc.toString() + ")(window)<" + "/script>";
   const setAttribute = win.Element.prototype.setAttribute;
   const isScript = (url) => /^\s*javascript:/i.test(String(url || ""));
-  // a frame by address: the policy refuses it, but Chromium connects to the address first; so none is set
+  // a frame loaded by URL: the CSP blocks it, but Chromium connects to the URL first, so no such URL is set
   const framed = (url) => { const text = String(url || "").trim(); return Boolean(text) && !/^about:(blank|srcdoc)$/i.test(text); };
-  // What would go past the frame's policy: a prerender (Chromium sends it regardless), a frame running javascript:,
-  // and a srcdoc page without this first; also inside <template> (declarative shadow roots). Says if it changed any.
+  // Removes what would bypass the frame's CSP: a prerender (Chromium sends it regardless), a frame running
+  // javascript:, and a srcdoc page that does not start with this function; also inside <template> (declarative
+  // shadow roots). Returns whether it changed anything.
   const tidy = (root) => {
     let changed = false;
     for (const link of root.querySelectorAll("link[rel]")) {
@@ -1051,7 +1186,7 @@ var __noRtc = function noRtc(win, justTidy) {
       }
       const doc = frame.getAttribute("srcdoc");
       if (doc !== null && !doc.startsWith(PATCH)) {
-        setAttribute.call(frame, "srcdoc", patched(doc)); // loaded again, with this first
+        setAttribute.call(frame, "srcdoc", patched(doc)); // reloads, with this function first
         changed = true;
       }
     }
@@ -1100,7 +1235,7 @@ var __noRtc = function noRtc(win, justTidy) {
       both(this);
     } });
   }
-  // srcdoc set on a frame, in any of the ways there are
+  // srcdoc set on a frame, through any API
   const frame = win.HTMLIFrameElement && win.HTMLIFrameElement.prototype;
   const srcdoc = frame && Object.getOwnPropertyDescriptor(frame, "srcdoc");
   if (srcdoc && srcdoc.set) {
@@ -1140,7 +1275,7 @@ var __noRtc = function noRtc(win, justTidy) {
   for (const name of ["setAttributeNode", "setAttributeNodeNS"]) after(win.Element && win.Element.prototype, name);
   after(win.NamedNodeMap && win.NamedNodeMap.prototype, "setNamedItem");
   after(win.NamedNodeMap && win.NamedNodeMap.prototype, "setNamedItemNS");
-  // Frames the parser makes from the page's own HTML: before any later script of it runs.
+  // Frames that the parser creates from the page's own HTML, handled before any later script of the page runs.
   new win.MutationObserver(() => sweep(win.document)).observe(win.document, { childList: true, subtree: true,
     attributes: true, attributeFilter: ["srcdoc", "src", "rel"] });
 };

@@ -1,13 +1,14 @@
-// The model relay: forwards the page's calls to the model API the person connected in their browser. The page names
-// the API's address (X-Model-Url, e.g. https://models.example/v1) and sends its key (Authorization); the relay passes
-// the call on and streams the answer back byte for byte. It keeps nothing: not the address, not the key, not what was
-// said. It exists because a browser page cannot call most model APIs directly (no CORS). A model the installation
-// offers everyone (models.json, server/presets.mjs) is named by its id instead (X-Model-Preset): the relay puts the
-// server's key on the call, and the key never reaches the page (its address and note do: /api/presets).
+// The model relay forwards the page's requests to the model API the user connected in their browser. The page sends
+// the API's base URL (X-Model-Url, e.g. https://models.example/v1) and its key (Authorization); the relay forwards the
+// request and streams the response back byte for byte. It stores nothing: not the URL, not the key, not the content of
+// requests or responses. It exists because a browser page cannot call most model APIs directly (they do not allow
+// CORS). A model the installation offers to all users (models.json, server/presets.mjs) is referenced by its id
+// instead (X-Model-Preset). The relay then adds the server's key to the request, and the key never reaches the page
+// (the model's URL and note do, through /api/presets).
 //
 //   POST /api/model         a Chat Completions request   -> POST <address>/chat/completions (streamed back)
 //   POST /api/model/responses  a Responses request       -> POST <address>/responses (streamed back)
-//   POST /api/model/models  (empty)                      -> GET  <address>/models (which models, their limits)
+//   POST /api/model/models  (empty)                      -> GET  <address>/models (the available models and their limits)
 
 import http from "node:http";
 import https from "node:https";
@@ -17,7 +18,7 @@ const IDLE_MS = 300_000; // a long prompt can take minutes before the first byte
 const MAX_AT_ONCE = 32;
 let running = 0;
 
-/** The API's address the page named, or null if it is not an http(s) address. */
+/** The API base URL the page sent, or null if it is not an http(s) URL or contains a user name or password. */
 function addressOf(request) {
   const raw = String(request.headers["x-model-url"] || "").trim().replace(/\/+$/, "");
   try {
@@ -31,7 +32,7 @@ function addressOf(request) {
 
 function json(response, status, message) {
   if (response.headersSent) return response.destroy();
-  // x-relay-error: the relay's own answer, not the model API's (the page says which answered)
+  // x-relay-error marks an error response from the relay itself, not from the model API (the page shows which one it is)
   response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-relay-error": "1" });
   response.end(JSON.stringify({ error: { message } }));
 }

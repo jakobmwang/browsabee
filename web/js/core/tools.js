@@ -1,18 +1,19 @@
 // @ts-check
 /**
- * Checking a tool call before it runs: the tool must be one this session offers, and its arguments must be JSON that
- * fits the tool's schema (the subset tools.json uses: type, properties, required, additionalProperties). A call
- * that does not fit never runs; the model gets the reason instead, and can fix its call. No DOM and no network.
+ * Checks a tool call before it runs. The tool must be one this session offers, and its arguments must be JSON that
+ * matches the tool's schema (the subset the tool definitions in runtime/tools.js use: type, enum, properties,
+ * required, additionalProperties). A call that does not match never runs; the model receives the reason instead and
+ * can correct its call. It uses no DOM and no network.
  *
  * @typedef {{type: "function", function: {name: string, description: string, parameters: Schema}}} ToolOffer
- * @typedef {{type?: string, properties?: Record<string, Schema>, required?: string[],
+ * @typedef {{type?: string, enum?: unknown[], properties?: Record<string, Schema>, required?: string[],
  *            additionalProperties?: boolean}} Schema
  */
 
 /**
  * @param {ToolOffer[]} offered the tools this session offers
  * @param {string} name
- * @param {string} argumentsJson as the model wrote them
+ * @param {string} argumentsJson the arguments as raw JSON text from the model
  * @returns {{input: Record<string, unknown>, problem: null} | {input: null, problem: string}}
  */
 export function checkCall(offered, name, argumentsJson) {
@@ -50,6 +51,7 @@ const TYPES = /** @type {Record<string, (v: unknown) => boolean>} */ ({
 function check(value, schema, where) {
   const fits = schema.type ? TYPES[schema.type] : undefined;
   if (fits && !fits(value)) return `${where} must be of type ${schema.type}`;
+  if (schema.enum && !schema.enum.includes(value)) return `${where} must be one of ${schema.enum.map((item) => JSON.stringify(item)).join(", ")}`;
   if (schema.type === "object") {
     const object = /** @type {Record<string, unknown>} */ (value);
     const properties = schema.properties ?? {};

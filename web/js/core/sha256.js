@@ -1,11 +1,12 @@
 // @ts-check
 /**
- * SHA-256 of bytes, in plain JavaScript: the browser's own (crypto.subtle) is there only on https and localhost, and
- * the page also runs on plain http on a local network. Used for the hash a page's policy allows its report
- * stylesheet by (core/report.js).
+ * SHA-256 of bytes, in plain JavaScript. The browser's implementation (crypto.subtle) is available only on https and
+ * localhost, and the page also runs over plain http on a local network. Used for the hash by which a report's CSP
+ * allows its stylesheet (core/report.js).
  */
 
-/** The round constants and the first hash: the fractions of the cube and square roots of the first primes. */
+/** The round constants and the initial hash values: the fractional parts of the cube roots (K) and square roots (START)
+ *  of the first primes. */
 const K = new Int32Array(64);
 const START = new Int32Array(8);
 {

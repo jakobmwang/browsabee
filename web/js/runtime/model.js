@@ -1,13 +1,13 @@
 // @ts-check
 /**
- * One step of a model, called from the browser: the request goes through the model relay, the
- * answer streams back and comes out as events (ModelEvent) while it arrives, then the whole step. Stop is the caller's
- * AbortSignal: aborting ends the stream here and the relay ends the call to the model API with it.
+ * One model step, called from the browser. The request goes through the model relay; the response streams back and is
+ * emitted as events (ModelEvent) while it arrives, then the complete step is returned. Stop is the caller's
+ * AbortSignal. Aborting it ends the stream here, and the relay then ends the call to the model API.
  *
- * What can go wrong, and how it surfaces (nothing is read into an answer, and nothing is changed because of it):
- * - the model API, or the relay on the way to it, answers with an error: core/openai.js apiError, with the whole answer;
- * - the API sends an error after its answer began: the same, after the events that did arrive;
- * - the stream ends without "[DONE]" (connection lost, the API went away): ModelError "interrupted".
+ * Errors and how they are reported (nothing is interpreted from a response, and nothing is changed because of one):
+ * - the model API, or the relay on the way to it, returns an error: core/openai.js apiError, with the whole response;
+ * - the API sends an error after its response began: the same, after the events that did arrive;
+ * - the stream ends without "[DONE]" (the connection was lost or the API closed it): ModelError "interrupted".
  *
  * @typedef {import("../core/openai.js").ModelEvent} ModelEvent
  * @typedef {import("../core/openai.js").StepResult} StepResult
@@ -21,26 +21,26 @@ import { modelKey } from "./connection.js";
  * @param {{connection: import("./connection.js").Connection | null, request: object, callPrefix: string,
  *          signal?: AbortSignal, onEvent?: (event: ModelEvent) => void}} input
  *   connection: the model the session uses (runtime/connection.js); request: from core/openai.js buildRequest;
- *   callPrefix: for ids of calls an API sends without one
+ *   callPrefix: the prefix for ids of tool calls that an API sends without an id
  * @returns {Promise<StepResult>}
  */
 export async function runModelStep({ connection, request, callPrefix, signal, onEvent = () => {} }) {
   if (!connection || (!connection.url && !connection.preset)) {
-    throw new ModelError("auth", "No model is connected: connect one (the model menu beside the message box).", false);
+    throw new ModelError("auth", "No model connected. Choose one in the model menu.", false);
   }
-  const key = await modelKey(connection); // asked for, if this page does not have it
+  const key = await modelKey(connection); // the user is asked for it if this page does not have it
   signal?.throwIfAborted();
   if (connection.keyed && !connection.preset && !key) {
-    throw new ModelError("auth", `The key for ${connection.name} was not given. Send again to be asked for it.`, true);
+    throw new ModelError("auth", `API key required for ${connection.name}. Send again to enter it.`, true);
   }
-  // a model whose API takes tools only on its Responses API (connection.api): the request in that form
+  // for a model whose API accepts tools only on its Responses API (connection.api), the request is sent in that format
   const responses = connection.api === "responses";
   const response = await fetch(new URL(responses ? "../../api/model/responses" : "../../api/model", import.meta.url), {
     method: "POST", signal, body: JSON.stringify(responses ? toResponses(request) : request),
     headers: { "content-type": "application/json", ...(connection.preset ? { "x-model-preset": connection.preset }
       : { "x-model-url": connection.url, ...(key ? { authorization: `Bearer ${key}` } : {}) }) },
   });
-  /** The answer as text; Stop while it is read stays Stop. */
+  /** The response body as text; an abort (Stop) during the read is rethrown. */
   const text = () => response.text().catch((error) => {
     if (signal?.aborted) throw error;
     return "";
@@ -51,7 +51,7 @@ export async function runModelStep({ connection, request, callPrefix, signal, on
   }
   const type = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
   if (type !== "text/event-stream") {
-    // not a stream: shown as it came (some servers answer a failure with 200 and a JSON error)
+    // not a stream; shown unchanged (some servers return a failure with status 200 and a JSON error)
     const body = await text();
     throw apiError({ status: response.status, statusText: response.statusText, body });
   }
@@ -73,7 +73,7 @@ export async function runModelStep({ connection, request, callPrefix, signal, on
       for (const data of parser.push(decoder.decode(chunk.value, { stream: true }))) {
         for (const event of answer.push(data)) {
           onEvent(event);
-          signal?.throwIfAborted(); // Stop in the middle of a piece: nothing after it counts
+          signal?.throwIfAborted(); // Stop in the middle of a chunk; no later event is emitted
         }
       }
       if (answer.result.done) break;

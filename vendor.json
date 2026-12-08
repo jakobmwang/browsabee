@@ -56,16 +56,47 @@
     },
     {
       "name": "digpdf",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "license": "digpdf licence: free to use, also commercially, and to redistribute unmodified with LICENSE and THIRD-PARTY-NOTICES.txt; not open source",
       "homepage": "https://digpdf.com",
       "files": [
-        {"path": "digpdf/digpdf.mjs", "url": "https://cdn.jsdelivr.net/npm/digpdf@0.3.0/digpdf.mjs", "sha256": "e74c36fe1efbd01ed36f92559849556526905d0f10954715f05d71a4c256f947"},
-        {"path": "digpdf/digpdf.wasm", "url": "https://cdn.jsdelivr.net/npm/digpdf@0.3.0/digpdf.wasm", "sha256": "dfc009233afb11b345df388b38d47f788bcd6de18a11207ef252ab24c6160c1f"},
-        {"path": "digpdf/pdfium.wasm", "url": "https://cdn.jsdelivr.net/npm/digpdf@0.3.0/pdfium.wasm", "sha256": "e90c32a939a6323159184f77c92931c0646fad6eaac32642035c73d447abc984"},
-        {"path": "digpdf/pdfium.js", "url": "https://cdn.jsdelivr.net/npm/digpdf@0.3.0/pdfium.js", "sha256": "2623f15ead0a45cbfa7b1a3a222802f43bce20fff08dc4c3ae599020a1f2ac4b"},
-        {"path": "digpdf/LICENSE", "url": "https://cdn.jsdelivr.net/npm/digpdf@0.3.0/LICENSE", "sha256": "83f8d88bd6aa1d78fee504df165923794b2acfe639398996be8718faabfb0c2a"},
-        {"path": "digpdf/THIRD-PARTY-NOTICES.txt", "url": "https://cdn.jsdelivr.net/npm/digpdf@0.3.0/THIRD-PARTY-NOTICES.txt", "sha256": "422b0c580c182f43c9e4f51ac13b36d16c4d5038279f698d3dac1a6352425d18"}
+        {"path": "digpdf/digpdf.mjs", "url": "https://cdn.jsdelivr.net/npm/digpdf@0.4.0/digpdf.mjs", "sha256": "40a90e73b5ee42a5c303240e5f14d62e81e3d82c9b25bcc6f3679ef23ac90fcf"},
+        {"path": "digpdf/digpdf.wasm", "url": "https://cdn.jsdelivr.net/npm/digpdf@0.4.0/digpdf.wasm", "sha256": "848988fc71667f85d6375d08b7b9526ffed21b25022def0533dd3a74699dcd49"},
+        {"path": "digpdf/pdfium.wasm", "url": "https://cdn.jsdelivr.net/npm/digpdf@0.4.0/pdfium.wasm", "sha256": "e90c32a939a6323159184f77c92931c0646fad6eaac32642035c73d447abc984"},
+        {"path": "digpdf/pdfium.js", "url": "https://cdn.jsdelivr.net/npm/digpdf@0.4.0/pdfium.js", "sha256": "2623f15ead0a45cbfa7b1a3a222802f43bce20fff08dc4c3ae599020a1f2ac4b"},
+        {"path": "digpdf/LICENSE", "url": "https://cdn.jsdelivr.net/npm/digpdf@0.4.0/LICENSE", "sha256": "83f8d88bd6aa1d78fee504df165923794b2acfe639398996be8718faabfb0c2a"},
+        {"path": "digpdf/THIRD-PARTY-NOTICES.txt", "url": "https://cdn.jsdelivr.net/npm/digpdf@0.4.0/THIRD-PARTY-NOTICES.txt", "sha256": "422b0c580c182f43c9e4f51ac13b36d16c4d5038279f698d3dac1a6352425d18"}
+      ]
+    },
+    {
+      "name": "wllama",
+      "version": "4.0.0",
+      "license": "MIT",
+      "homepage": "https://github.com/ngxson/wllama",
+      "files": [
+        {"path": "wllama/index.js", "url": "https://cdn.jsdelivr.net/npm/@wllama/wllama@4.0.0/esm/index.js", "sha256": "062c3fbaa266dea3ee991c699c176c21cf22e7199b0cac6481182b8708fc703b"},
+        {"path": "wllama/wllama.wasm", "url": "https://cdn.jsdelivr.net/npm/@wllama/wllama@4.0.0/esm/wasm/wllama.wasm", "sha256": "b012436a101ede8c877f2d26644c3181429d4fb8da4fd90c356110d86bfd74a6"},
+        {"path": "wllama/LICENCE", "url": "https://cdn.jsdelivr.net/npm/@wllama/wllama@4.0.0/LICENCE", "sha256": "5866e3bd7e3cbd3f7c8bea6efd8a1e7fa7cc8de68c30f428aff7c6584a0fb720"}
+      ]
+    },
+    {
+      "name": "wllama-compat",
+      "version": "4.0.0",
+      "license": "MIT (the package has no licence file; LICENCE is the wllama project's, from @wllama/wllama 4.0.0)",
+      "homepage": "https://github.com/ngxson/wllama",
+      "files": [
+        {"path": "wllama-compat/wllama.wasm", "url": "https://cdn.jsdelivr.net/npm/@wllama/wllama-compat@4.0.0/wasm/wllama.wasm", "sha256": "6c5445f579a152c19ccad65aacebb57084d1db2f1b87ad473fa3acc0051ac72f"},
+        {"path": "wllama-compat/LICENCE", "url": "https://cdn.jsdelivr.net/npm/@wllama/wllama@4.0.0/LICENCE", "sha256": "5866e3bd7e3cbd3f7c8bea6efd8a1e7fa7cc8de68c30f428aff7c6584a0fb720"}
+      ]
+    },
+    {
+      "name": "embeddinggemma-2 (Q8_0 GGUF)",
+      "version": "ggml-org/embeddinggemma-2-GGUF@6ea3e3a309d12a4779cfda98b8c19800d2d5da71",
+      "license": "Apache-2.0",
+      "homepage": "https://huggingface.co/google/embeddinggemma-2",
+      "files": [
+        {"path": "embeddinggemma-2/embeddinggemma-2-Q8_0.gguf", "url": "https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/6ea3e3a309d12a4779cfda98b8c19800d2d5da71/embeddinggemma-2-Q8_0.gguf", "sha256": "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135"},
+        {"path": "embeddinggemma-2/LICENSE", "url": "https://www.apache.org/licenses/LICENSE-2.0.txt", "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"}
       ]
     }
   ]

@@ -1,7 +1,8 @@
 // @ts-check
 /**
- * Draw the Markdown tree (core/markdown.js) as DOM nodes. Every piece of text goes in as text; links open in a
- * new tab without telling the site where they came from; images are links, never loaded by themselves.
+ * Renders the Markdown tree (core/markdown.js) as DOM nodes. All text is inserted as text. Links open in a new tab
+ * without sending a referrer; images are rendered as links and are never loaded automatically. A reference to a place
+ * in a session file is a button (.ui-cite) with the place in its data attributes, which app.js opens.
  */
 
 import { parseMarkdown } from "../core/markdown.js";
@@ -32,7 +33,7 @@ function block(node) {
     case "paragraph":
       return el("p", {}, ...inline(node.children));
     case "heading":
-      // Headings inside a reply sit below the page's own; h3 at most keeps the outline honest.
+      // Headings in a reply rank below the page's own headings; the highest level is h3, so the outline stays correct.
       return el(`h${Math.min(6, node.level + 2)}`, { class: "md-heading" }, ...inline(node.children));
     case "code_block":
       return codeBlock(node.lang, node.text);
@@ -101,9 +102,15 @@ function inline(nodes, inLink = false) {
       case "delete":
         return el("del", {}, ...inline(node.children, inLink));
       case "link":
-        // The parser keeps only safe addresses; checked again here, where the element is made.
+        // The parser accepts only safe URLs; they are checked again here, where the element is created.
         if (inLink || !SAFE.test(node.href)) return el("span", {}, ...inline(node.children, true));
         return el("a", { href: node.href, target: "_blank", rel: "noopener noreferrer" }, ...inline(node.children, true));
+      case "cite":
+        if (inLink) return el("span", {}, ...inline(node.children, true));
+        return el("button", { type: "button", class: "ui-cite", title: node.path, "data-path": node.path,
+          "data-page": node.page ? String(node.page) : undefined, "data-sheet": node.sheet,
+          "data-line": node.line ? String(node.line) : undefined,
+          "data-end": node.endLine ? String(node.endLine) : undefined, "data-q": node.q }, ...inline(node.children, true));
       case "image":
         if (!SAFE.test(node.src) || inLink) return document.createTextNode(strings.imageLink(node.alt));
         return el("a", { href: node.src, target: "_blank", rel: "noopener noreferrer", class: "image-link" },

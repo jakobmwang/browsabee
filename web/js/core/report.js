@@ -1,18 +1,18 @@
 // @ts-check
 /**
- * Pages: an HTML (or SVG) file cleaned into a standalone document that runs nothing and loads nothing,
- * shown beside the conversation in a session whose level has no apps (1 and 2: see runtime/tools.js).
+ * Pages: an HTML (or SVG) file cleaned into a standalone document that runs nothing and loads nothing, shown beside
+ * the session's messages when the session's Page scripts permission is off (see runtime/tools.js).
  *
- * The HTML is parsed in a detached <template> (inert: nothing runs, nothing loads), then the page is rebuilt
- * from fresh nodes, element by element, from allowlists keyed by namespace; nothing parsed is ever moved into
- * the result. What is kept: text, structure, tables, and SVG shapes, paths and text (what d3 charts are made
- * of). What is not: scripts, the page's own stylesheets, URL-bearing attributes, forms, images, frames, and anything
- * unknown. Supported SVG styling becomes presentation attributes, and eligible link destinations may appear in
- * tooltips. The result is a whole document with its own policy (default-src 'none'; only the report
- * stylesheet, web/css/report.css, by its hash), so it also loads nothing when it is downloaded and opened on its own.
+ * The HTML is parsed in a detached <template>, which is inert (no script runs and nothing loads). The page is then
+ * rebuilt from new nodes, element by element, using allowlists keyed by namespace; no parsed node is ever moved into
+ * the result. Kept: text, structure, tables, and SVG shapes, paths and text (the elements d3 charts consist of).
+ * Removed: scripts, the page's own stylesheets, attributes that carry URLs, forms, images, frames, and anything
+ * unknown. Supported SVG styling is converted to presentation attributes, and eligible link destinations may appear
+ * in tooltips. The result is a complete document with its own CSP (default-src 'none'; only the report stylesheet,
+ * web/css/report.css, allowed by its hash), so it also loads nothing when it is downloaded and opened as a file.
  */
 
-export const MAX_REPORT_BYTES = 5 * 1024 * 1024; // the HTML in, and the document out
+export const MAX_REPORT_BYTES = 5 * 1024 * 1024; // limit for both the input HTML and the output document
 const MAX_NODES = 50_000;
 const MAX_DEPTH = 128;
 const RESULT_VERSION = 1;
@@ -25,14 +25,14 @@ const HTML_ELEMENTS = new Set(["section", "article", "header", "footer", "main",
   "tbody", "tfoot", "tr", "th", "td", "caption", "colgroup", "col", "figure", "figcaption", "blockquote", "pre",
   "code", "em", "strong", "b", "i", "u", "s", "small", "sub", "sup", "mark", "abbr", "time", "details", "summary",
   "del", "ins", "q", "cite", "kbd", "a"]);
-/** HTML attributes kept, as text (no URL attribute at all). */
+/** HTML attributes kept as text (no attribute that holds a URL). */
 const HTML_ATTRIBUTES = new Set(["class", "id", "title", "lang", "dir", "colspan", "rowspan", "scope", "headers",
   "open", "datetime"]);
-/** SVG elements kept (lower case, as the parser may give them). */
+/** SVG elements kept (in lower case, as the parser may return them). */
 const SVG_ELEMENTS = new Set(["svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
   "text", "tspan", "title", "desc"]);
 
-/** Elements dropped with everything in them, and the category their removal counts under. */
+/** Elements removed together with all their descendants, and the category under which each removal is counted. */
 const DROPPED = new Map([
   ...["script", "noscript"].map((name) => [name, "scripts"]),
   ...["style"].map((name) => [name, "styles"]),
@@ -46,16 +46,16 @@ const DROPPED = new Map([
     .map((name) => [name, "elements"]),
 ]);
 
-// SVG attribute values, checked by kind: each value is cut into tokens (never one regular expression over the
-// whole, which can take very long on a crafted value), every number must be a finite number written plainly
-// (1.42e-14 included, as d3 writes it), and every value has a length cap.
+// SVG attribute values are checked by kind. Each value is split into tokens (never one regular expression over the
+// whole value, which can take very long on a crafted value), every number must be finite and written as a plain
+// decimal number (exponent notation such as 1.42e-14 included, as d3 writes it), and every value has a length cap.
 const NUMBER = /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/;
 const UNITS = ["px", "em", "ex", "pt", "pc", "cm", "mm", "in", "%"];
 const MAX_VALUE = 1_000;
 const MAX_LIST = 20_000;   // points, viewBox, dash arrays
 const MAX_PATH = 200_000;  // path data
 
-/** @param {string} token @param {string[]} units the units it may carry */
+/** @param {string} token @param {string[]} units the units allowed after the number */
 function isNumber(token, units = UNITS) {
   let bare = token;
   for (const unit of units) {
@@ -71,7 +71,7 @@ function isNumber(token, units = UNITS) {
 const isLength = (value, units = UNITS) => value.length <= MAX_VALUE && isNumber(value.trim(), units);
 /** @param {string} value */
 const isList = (value) => value.length <= MAX_LIST && value.trim().split(/[\s,]+/).every((token) => isNumber(token, ["px", "em", "%"]));
-/** @param {string} value path data: its letters, and numbers that are each finite */
+/** @param {string} value path data: command letters and finite numbers only */
 function isPath(value) {
   if (value.length > MAX_PATH || !/^[MmZzLlHhVvCcSsQqTtAa0-9eE.,+\-\s]*$/.test(value)) return false;
   for (const [number] of value.matchAll(/[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?/g)) {
@@ -79,7 +79,7 @@ function isPath(value) {
   }
   return true;
 }
-/** @param {string} value a transform: functions of numbers, nothing else */
+/** @param {string} value a transform: transform functions with number arguments only */
 function isTransform(value) {
   if (value.length > MAX_VALUE) return false;
   const part = /\s*(?:matrix|translate|scale|rotate|skewX|skewY)\s*\(([^()]*)\)[\s,]*/y;
@@ -105,7 +105,7 @@ const oneOf = (words) => (/** @type {string} */ value) => words.includes(value.t
 /** @param {RegExp} pattern @param {number} [max] */
 const matches = (pattern, max = MAX_VALUE) => (/** @type {string} */ value) => value.length <= max && pattern.test(value);
 
-/** SVG attributes kept, by lower-case name: the name to write, and the check its value must pass. */
+/** SVG attributes kept, by lower-case name, each with the name to write and the check its value must pass. */
 const SVG_ATTRIBUTES = new Map(/** @type {[string, (value: string) => boolean][]} */ ([
   ["class", matches(/^[\w\s-]*$/)], ["role", matches(/^[a-z]{1,40}$/)], ["aria-label", matches(/^[^<>]*$/)],
   ["viewbox", isList], ["width", isLength], ["height", isLength], ["x", isList], ["y", isList], ["dx", isList], ["dy", isList],
@@ -126,22 +126,22 @@ const SVG_ATTRIBUTES = new Map(/** @type {[string, (value: string) => boolean][]
   ["visibility", oneOf(["visible", "hidden", "collapse"])],
   ["shape-rendering", oneOf(["auto", "optimizeSpeed", "crispEdges", "geometricPrecision"])],
 ].map(([name, check]) => [String(name), [canonical(String(name)), check]])));
-/** Properties a style attribute on SVG may carry, which become attributes. */
+/** Properties allowed in a style attribute on SVG elements; they are converted to attributes. */
 const SVG_STYLE = new Set(["fill", "stroke", "stroke-width", "stroke-dasharray", "stroke-dashoffset", "stroke-linecap",
   "stroke-linejoin", "fill-rule", "opacity", "fill-opacity", "stroke-opacity", "font-size", "font-family",
   "font-weight", "font-style", "letter-spacing", "text-anchor", "dominant-baseline", "visibility", "shape-rendering"]);
 
-// The browser parses the report in this page, whose policy refuses the model's inline styles and event handlers
-// one by one (slow for a chart with thousands of styles, and each refusal is logged). So, before parsing, a small
-// scanner renames the names of style and on… attributes in start tags, and changes nothing else: not a value,
-// not text, not the contents of raw text elements (script, style, title, …), which it copies as they are up to
-// their end tag. If it takes a stretch for raw text that the parser reads as markup (a self-closed <style/> in
-// SVG), it only renames less there: the report is never changed, and safety never depends on it (the policy
-// still refuses what is not renamed, and the allowlist still drops it). A <style> element still costs one
-// refusal. The allowlist reads the new names as the old. The prefix the names get is chosen for each report so
-// that it appears nowhere in it: no name the model wrote can pass for one made here. Whitespace is HTML's
-// (space, tab, line feed, form feed, carriage return), not every space JavaScript knows (a no-break space is
-// part of an unquoted value).
+// The browser parses the report in this page, whose CSP blocks the model's inline styles and event handlers one at
+// a time (slow for a chart with thousands of styles, and each violation is logged). So, before parsing, a small
+// scanner renames style and on… attributes in start tags and changes nothing else: no value, no text, and not the
+// contents of raw text elements (script, style, title, …), which it copies unchanged up to their end tag. If it
+// treats as raw text a stretch that the parser reads as markup (a self-closed <style/> in SVG), it only renames fewer
+// attributes there. Apart from these names the report is never changed, and safety never depends on the renaming
+// (the CSP still blocks what is not renamed, and the allowlist still removes it). A <style> element still causes one
+// CSP violation. The allowlist reads the new names as the original ones. The prefix added to the names is chosen for
+// each report so that it occurs nowhere in the report, so no name the model wrote can pass for one made here.
+// Whitespace here is HTML's (space, tab, line feed, form feed, carriage return), not every space character JavaScript
+// recognizes (a no-break space is part of an unquoted value).
 const RAW_TEXT = new Set(["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript"]);
 const START_TAG = /<([a-zA-Z][^\t\n\f\r />]*)/y;
 const ATTRIBUTE_NAME = /[^\t\n\f\r />][^\t\n\f\r />=]*/y;
@@ -149,7 +149,7 @@ const SPACE = /[\t\n\f\r /]*/y;
 const GAP = /[\t\n\f\r ]*/y;
 const UNQUOTED = /[^\t\n\f\r >]*/y;
 
-/** A prefix for renamed names that occurs nowhere in the report. @param {string} html */
+/** A prefix for renamed attribute names that occurs nowhere in the report. @param {string} html */
 function markerFor(html) {
   const lower = html.toLowerCase();
   for (;;) {
@@ -177,14 +177,14 @@ function disarm(html, marker) {
     }
     out += html.slice(at, open);
     at = open;
-    if (html.startsWith("<!--", at)) { // a comment, as it is
+    if (html.startsWith("<!--", at)) { // a comment, copied unchanged
       const close = html.indexOf("-->", at + 4);
       const end = close < 0 ? html.length : close + 3;
       out += html.slice(at, end);
       at = end;
       continue;
     }
-    if (html.startsWith("<![CDATA[", at)) { // text in SVG (a bogus comment in HTML): as it is, in both
+    if (html.startsWith("<![CDATA[", at)) { // text in SVG (a bogus comment in HTML), copied unchanged in both
       const close = html.indexOf("]]>", at + 9);
       const end = close < 0 ? html.length : close + 3;
       out += html.slice(at, end);
@@ -192,7 +192,7 @@ function disarm(html, marker) {
       continue;
     }
     const tag = take(START_TAG);
-    if (!tag) { // an end tag, a doctype or a lone "<": as it is
+    if (!tag) { // an end tag, a doctype or a lone "<", copied unchanged
       out += "<";
       at += 1;
       continue;
@@ -208,7 +208,7 @@ function disarm(html, marker) {
         break;
       }
       const attribute = take(ATTRIBUTE_NAME);
-      if (!attribute) { // cannot happen after SPACE, but never loop on it
+      if (!attribute) { // cannot happen after SPACE, but guards against an endless loop
         rebuilt += html[at];
         at += 1;
         continue;
@@ -217,7 +217,7 @@ function disarm(html, marker) {
       const before = at;
       const gap = take(GAP);
       if (html[at] !== "=") {
-        at = before; // no value: the spaces belong to the next round
+        at = before; // no value; the next iteration consumes the spaces
         continue;
       }
       rebuilt += `${gap}=`;
@@ -233,14 +233,14 @@ function disarm(html, marker) {
         rebuilt += take(UNQUOTED);
       }
     }
-    // Where the element's end tag starts: the whole tag name only ("</stylesheet>" does not end a style),
-    // found in the text as it is (lower-casing all of it could shift the offsets).
+    // The position where the element's end tag starts. Only the whole tag name matches ("</stylesheet>" does not end a
+    // style), and the search runs on the original text (lower-casing all of it could shift the offsets).
     const closing = (/** @type {string} */ element) => {
       const end = new RegExp(`</${element}(?=[\\t\\n\\f\\r />]|$)`, "gi");
       end.lastIndex = at;
       return end.exec(html)?.index ?? html.length;
     };
-    if (RAW_TEXT.has(name)) { // its text is no markup: copied as it is, up to its end tag
+    if (RAW_TEXT.has(name)) { // its text is not markup and is copied unchanged up to its end tag
       const close = closing(name);
       out += rebuilt + html.slice(at, close);
       at = close;
@@ -255,7 +255,8 @@ function disarm(html, marker) {
 }
 
 /**
- * An attribute's name as the model wrote it: only the names disarm made (with this report's marker) are read back.
+ * An attribute's name as the model wrote it. Only names that disarm renamed (with this report's marker) are converted
+ * back.
  * @param {string} name
  * @param {string} marker
  */
@@ -274,15 +275,16 @@ function canonical(name) {
  *   elements
  * @typedef {{document: string, title: string, tables: number, charts: number, emptyCharts: number, emptyTables: number,
  *            removed: Removed, empty: boolean}} Cleaned
- *   emptyCharts, emptyTables: an <svg> that draws nothing, a <table> without cells (a script would have filled them)
+ *   emptyCharts, emptyTables count <svg> elements that draw nothing and <table> elements without cells (which a script
+ *   would have filled)
  */
 
 /**
  * Clean a report into a standalone document.
- * @param {string} html what the model wrote
+ * @param {string} html the HTML the model wrote
  * @param {{css: string, hash: string}} style the report stylesheet (web/css/report.css), and its hash ("sha256-...")
  * @returns {Cleaned}
- * @throws {Error} past the size, node or depth limits
+ * @throws {Error} when the size, node or depth limit is exceeded
  */
 export function cleanReport(html, { css, hash }) {
   if (new TextEncoder().encode(html).length > MAX_REPORT_BYTES) {
@@ -291,7 +293,7 @@ export function cleanReport(html, { css, hash }) {
   const template = /** @type {HTMLTemplateElement} */ (document.createElement("template"));
   const marker = markerFor(html);
   template.innerHTML = disarm(html, marker);
-  const out = document; // fresh, detached elements: never attached, so inert until the frame shows the result
+  const out = document; // new elements, never attached to this document, so inert until the frame shows the result
   /** @type {Removed} */
   const removed = {};
   const count = (/** @type {string} */ category) => {
@@ -304,7 +306,7 @@ export function cleanReport(html, { css, hash }) {
 
   /**
    * @param {Node} node a parsed node
-   * @param {Node} into where its clean copy goes
+   * @param {Node} into the parent for its clean copy
    * @param {number} depth
    * @param {boolean} inSvg
    */
@@ -323,7 +325,8 @@ export function cleanReport(html, { css, hash }) {
       title ||= (element.textContent ?? "").trim().slice(0, 300);
       return;
     }
-    // a <meta> (charset, viewport, description) says something about the page and loads nothing: left out unsaid
+    // a <meta> (charset, viewport, description) describes the page and loads nothing, so it is removed without being
+    // counted
     if (name === "meta" && !/refresh/i.test(element.getAttribute("http-equiv") ?? "")) return;
     const dropped = DROPPED.get(name) ?? (svg && name === "a" ? "links" : undefined);
     if (dropped) {
@@ -334,18 +337,18 @@ export function cleanReport(html, { css, hash }) {
       for (const child of [...(/** @type {any} */ (element).content ?? element).childNodes]) copy(child, parent, depth + 1, svgInside);
     };
     if (svg) {
-      if (!SVG_ELEMENTS.has(name)) { // unknown in SVG: not kept, nor what it holds
+      if (!SVG_ELEMENTS.has(name)) { // an unknown SVG element is removed together with its descendants
         count("elements");
         return;
       }
       const made = out.createElementNS(SVG_NS, name);
-      if (name === "title" || name === "desc") { // their text only
+      if (name === "title" || name === "desc") { // only their text is kept
         made.textContent = element.textContent ?? "";
         into.appendChild(made);
         return;
       }
       copySvgAttributes(element, made, count, marker);
-      // a chart sized in pixels without a viewBox would be cut off where the panel is narrower: it scales instead
+      // a chart sized in pixels without a viewBox would be clipped where the panel is narrower; a viewBox makes it scale
       if (name === "svg" && !made.hasAttribute("viewBox")) {
         const w = /^\s*(\d+(?:\.\d+)?)(px)?\s*$/.exec(made.getAttribute("width") ?? "")?.[1];
         const h = /^\s*(\d+(?:\.\d+)?)(px)?\s*$/.exec(made.getAttribute("height") ?? "")?.[1];
@@ -359,7 +362,7 @@ export function cleanReport(html, { css, hash }) {
       count("elements");
       return;
     }
-    if (!HTML_ELEMENTS.has(name)) { // unknown in HTML (html, head, body, custom elements, font…): its children stay
+    if (!HTML_ELEMENTS.has(name)) { // not allowed (html, head, body, custom elements, font…): its children are kept
       if (!["html", "head", "body"].includes(name)) count("elements");
       children(into, false);
       return;
@@ -368,7 +371,7 @@ export function cleanReport(html, { css, hash }) {
     if (name === "table") tables++;
     for (const attribute of [...element.attributes]) {
       const key = original(attribute.name, marker);
-      if (name === "a" && key === "href") { // a link keeps its text; a web or mail address shows as its title
+      if (name === "a" && key === "href") { // a link keeps its text; an http(s) or mailto URL becomes its title
         if (/^(?:https?:|mailto:)/i.test(attribute.value.trim()) && !element.hasAttribute("title")) {
           made.setAttribute("title", attribute.value.trim().slice(0, 2000));
         }
@@ -386,13 +389,14 @@ export function cleanReport(html, { css, hash }) {
   const body = out.createElement("body");
   for (const child of [...template.content.childNodes]) copy(child, body, 1, false);
   const empty = !(body.textContent ?? "").trim() && !body.querySelector("*");
-  // what shows: a chart that draws something, a table with cells (one a script would have filled stays empty here)
+  // visible content: a chart that draws something, a table with cells (a table a script would have filled stays empty
+  // here)
   const drawn = "path, rect, circle, ellipse, line, polyline, polygon, text, image, use";
   const svgs = [...body.querySelectorAll("svg")].filter((svg) => !svg.parentElement?.closest("svg"));
   charts = svgs.filter((svg) => svg.querySelector(drawn)).length;
   const emptyCharts = svgs.length - charts;
   const allTables = [...body.querySelectorAll("table")];
-  tables = allTables.filter((table) => table.querySelector("td")).length; // headers alone: its rows are missing
+  tables = allTables.filter((table) => table.querySelector("td")).length; // header cells only means the rows are missing
   const emptyTables = allTables.length - tables;
 
   const head = out.createElement("head");
@@ -422,21 +426,21 @@ export function cleanReport(html, { css, hash }) {
  * @param {Element} element a parsed SVG element
  * @param {Element} made its clean copy
  * @param {(category: string) => void} count
- * @param {string} marker this report's (see markerFor)
+ * @param {string} marker this report's marker (see markerFor)
  */
 function copySvgAttributes(element, made, count, marker) {
   /** @type {Map<string, string>} */
   const kept = new Map();
   for (const attribute of [...element.attributes]) {
     const key = original(attribute.name, marker);
-    if (key === "style") continue; // below
-    if (key === "xmlns" || key.startsWith("xmlns:")) continue; // the namespace, which the copy has anyway
+    if (key === "style") continue; // handled below
+    if (key === "xmlns" || key.startsWith("xmlns:")) continue; // the namespace declaration, which the copy already has
     const rule = SVG_ATTRIBUTES.get(key);
     if (rule && rule[1](attribute.value)) kept.set(rule[0], attribute.value);
     else count(key.startsWith("on") ? "scripts" : /href|src/.test(key) ? "resources" : "attributes");
   }
-  // d3 sets colours with .style(): what is a presentation property with a good value becomes an attribute
-  // (and wins over one of the same name, as CSS would); nothing else of the style is kept.
+  // d3 sets colours with .style(). A presentation property with a valid value becomes an attribute (and overrides an
+  // attribute of the same name, as CSS would); the rest of the style is removed.
   const style = element.getAttribute(`${marker}style`) ?? element.getAttribute("style");
   if (style !== null) {
     let lost = false;
@@ -454,7 +458,7 @@ function copySvgAttributes(element, made, count, marker) {
   for (const [name, value] of kept) made.setAttribute(name, value);
 }
 
-/** The removed parts, said in words for the model ("2 scripts, 1 external resource"). @param {Removed} removed */
+/** The removed parts as text for the model ("2 script parts, 1 external resource"). @param {Removed} removed */
 export function removedText(removed) {
   /** @type {Record<string, [string, string]>} */
   const words = { scripts: ["script part", "script parts"], styles: ["style", "styles"],

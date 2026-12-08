@@ -1,36 +1,38 @@
 // @ts-check
 /**
- * Where run_js runs: three locked frames (web/frames/), made when first needed and kept warm.
+ * The frames where run_js runs: three sandboxed frames (web/frames/), created when first needed and then kept loaded.
  *
- * - The code frame runs the model's JavaScript in a fresh worker per call. Its policy names no address: the
- *   code can load and send nothing, anywhere. This page hands it d3, linkedom and the net shim as text.
- * - The database frame runs DuckDB for the code's sql(); it reads only the files this page hands it.
- * - The PDF frame reads PDFs with digpdf for the code's pdf.html() (its HTML as digpdf gives it) and draws their
- *   pages for view_image; it gets each PDF's bytes from this page.
+ * - The code frame runs the model's JavaScript in a new worker for each call. Its CSP lists no URL, so the code
+ *   cannot load or send anything anywhere. This page sends it d3, linkedom and the net shim as text.
+ * - The database frame runs DuckDB for the code's sql(); it reads only the files this page sends it.
+ * - The document frame reads PDF, Word, Excel and PowerPoint files with digpdf for the code's digpdf.html() (the HTML
+ *   as digpdf produces it). For view_image, it renders PDF pages and returns the images a file contains. It receives
+ *   each file's bytes from this page.
  *
- * The files a call can use are the session's (a Drive, runtime/tools.js), by their paths. This page fetches the bytes
- * a call reads, within budgets per call, saves what the code writes, so a write lands even when the call ends
- * just after, and records what the call did with files (FileActivity), for the call's card and the model.
+ * A call can use the session's files (a Drive, runtime/tools.js), by their paths. This page fetches the bytes a call
+ * reads, within per-call budgets. It saves what the code writes, so a write is saved even when the call ends just
+ * after it, and it records what the call did with files (FileActivity), for the call's card and the model.
  *
- * Each frame is an <iframe sandbox="allow-scripts"> (no origin, no cookies, no way to the page but its one
- * MessageChannel port). The page decides everything that matters from outside the frames: one call at a time,
+ * Each frame is an <iframe sandbox="allow-scripts"> (no origin, no cookies, and no channel to the page except its
+ * one MessageChannel port). The page controls everything that matters from outside the frames: one call at a time,
  * a deadline per call that starts before any frame is ready, a heartbeat while a call runs (a frame that stops
- * answering is replaced), and Stop. A frame's messages count only if they belong to the call that is running,
- * and a call may have only a few requests open at once; anything else is dropped or refused. A frame that
- * misbehaves is thrown away, never trusted again.
+ * answering pings is replaced), and Stop. Messages from a frame are accepted only if they belong to the running call,
+ * and a call may have only a few requests open at once; any other message is dropped or refused. A frame that
+ * misbehaves is destroyed and never trusted again.
  */
 
 import { emptyActivity } from "../core/runjs.js";
-import "../../frames/scan.js"; // __rewriteImports: the code's import( calls load through the relay
+import "../../frames/scan.js"; // __rewriteImports, which makes the code's import( calls load through the relay
 
 const DEADLINE_MS = 30_000;
-/** An import declaration on lines of its own: `import x from "…"`, `import * as x from`, `import { a, b as c } from`, `import "…"`. */
+/** An import declaration on its own lines: `import x from "…"`, `import * as x from`, `import { a, b as c } from`, `import "…"`. */
 const IMPORT_DECLARATION = /^([ \t]*)import[ \t]+(?:([\w$]+)[ \t]*,?[ \t]*)?(?:\*[ \t]*as[ \t]+([\w$]+)|\{([^}]*)\})?[ \t\n]*(?:from[ \t]*)?(["'])([^"'\n]+)\5[ \t]*;?/gm;
 
 /**
- * The code's import declarations as awaited import() calls with the same names: the code runs as the body of an
- * async function, where a declaration is a syntax error. Only declarations the scanner finds in the code itself (not
- * in a string or a comment) are changed; the lines stay where they were, so errors name the line the model wrote.
+ * Rewrites the code's import declarations as awaited import() calls that bind the same names. The code runs as the
+ * body of an async function, where an import declaration is a syntax error. Only declarations that the scanner finds
+ * in the code itself (not in a string or a comment) are changed. Line numbers are preserved, so errors report the line
+ * the model wrote.
  * @param {string} code
  */
 export function importCalls(code) {
@@ -48,35 +50,36 @@ export function importCalls(code) {
   });
 }
 const PING_MS = 500;
-const SILENCE_MS = 3_000;   // no answer to a ping for this long: the frame is gone (crashed, or out of memory)
-const GRACE_MS = 2_000;     // a frame asked to cancel or clean up gets this long before it is replaced
+const SILENCE_MS = 3_000;   // a frame with a ping unanswered this long is treated as dead (crashed or out of memory)
+const GRACE_MS = 2_000;     // time a frame has to cancel or clean up before it is replaced
 const MiB = 1024 * 1024;
-const MAX_READ_BYTES = 50 * MiB;  // fs.readFile takes a file whole up to this size (as large as an attachment)
-const MAX_PDF_BYTES = 50 * MiB;   // pdf.html (its HTML is capped separately, in the PDF frame)
-const MAX_CALL_BYTES = 100 * MiB; // session files one call fetches in all, each file counted once
-const MAX_SQL_BYTES = 50 * MiB;   // of which handed to DuckDB
+const MAX_READ_BYTES = 50 * MiB;  // fs.readFile reads a whole file up to this size (as large as an attachment)
+const MAX_DOC_BYTES = 50 * MiB;   // input to digpdf.html (its HTML output is capped separately, in the document frame)
+const MAX_CALL_BYTES = 100 * MiB; // total bytes of session files one call fetches, each file counted once
+const MAX_SQL_BYTES = 50 * MiB;   // the part of that total sent to DuckDB
 const MAX_WRITES = 20;            // fs.writeFile calls in one call
-const MAX_WRITE_BYTES = 25 * MiB; // and their bytes together
-const MAX_OPEN_ASKS = 8;    // requests (fs, sql, pdf, fetch) one call may have waiting at once
+const MAX_WRITE_BYTES = 25 * MiB; // total bytes of those writes
+const MAX_OPEN_ASKS = 8;    // fs, sql and doc requests one call may have pending at once (fetch is not counted)
 const MAX_NET = 50;         // web requests (fetch) in one call
-const MAX_TABLE_NAMES = 200; // table files the database frame allows before it starts over with fewer
-const TABLE = /\.(csv|tsv|xlsx)$/i; // what DuckDB reads
-const TEXT = /\.(csv|tsv|txt|json|md|html|xml|svg)$/i; // what fs.readFile gives as text
+const MAX_TABLE_NAMES = 200; // table file names the database frame allows before the list is reset to the call's files
+const TABLE = /\.(csv|tsv|xlsx)$/i; // file types DuckDB reads
+const TEXT = /\.(csv|tsv|txt|json|md|html|xml|svg)$/i; // file types fs.readFile returns as text
 
 
 /**
- * What a call came to. `value` is the code's return value as text, `svg` a returned SVG chart.
+ * The result of a call. `value` is the code's return value as text, and `svg` a returned SVG chart.
  * @typedef {{status: "ok" | "error", seconds: number, value?: string, svg?: string, svgChars?: number,
  *            console?: string, error?: string, read?: ReadPage, files?: FileActivity}} RunOutcome
- * @typedef {{title: string, text: string, chars: number}} ReadPage
- *   a web page as text (core/readable.js), cut to a million characters; chars: its whole length
+ * @typedef {{title: string, text: string, chars: number, scripts: boolean}} ReadPage
+ *   a whole web page as text (core/readable.js). chars: its length. scripts: whether the page has scripts that a
+ *   browser would run.
  * @typedef {{type: "run", code: string} | {type: "read", html: string, url: string}} Work
- *   what a job in the code frame does: run the model's code, or read a web page
+ *   the task of a job in the code frame, which is to run the model's code or to read a web page
  * @typedef {{list: () => Promise<import("../core/protocol.js").FileEntry[]>,
  *            fetch: (path: string, maxBytes?: number) => Promise<ArrayBuffer>,
  *            write: (path: string, bytes: ArrayBuffer) => Promise<string>}} Drive
- *   The session's files (runtime/tools.js). fetch refuses a file larger than maxBytes with a RangeError that says its
- *   size; write makes the file, or replaces the one at that path, and resolves to its path.
+ *   The session's files (runtime/tools.js). fetch rejects a file larger than maxBytes with a RangeError that includes
+ *   its size. write creates the file or replaces the one at that path, and resolves to its path.
  * @typedef {import("../core/runjs.js").FileActivity} FileActivity
  * @typedef {(request: import("./net.js").NetRequest, signal?: AbortSignal) => Promise<import("./net.js").NetAnswer>} Net
  * @typedef {{job: number, queries: Set<number>, reads: Set<number>, asks: Set<number>, webOpen?: number, used: () => void,
@@ -85,18 +88,17 @@ const TEXT = /\.(csv|tsv|txt|json|md|html|xml|svg)$/i; // what fs.readFile gives
  *            fetched: number, sql: Map<string, Promise<ArrayBuffer>>,
  *            sqlBytes: number, sqlCharged: Map<string, number>, sqlTurn: Promise<unknown>, sent: Set<string>,
  *            registered: Set<string>, stale: boolean, writes: number, written: number}} Active
- *   files: what the call did with files; listed: the session's paths, read once per call; cache: the bytes
- *   fetched, by path (each counted once against fetched); sql: table bytes by the name a query gave; sqlCharged:
- *   what each file (by path) was
- *   charged against the SQL budget; sqlTurn: the query before (one at a time); sent: the names the database frame has;
- *   registered: every name a query of the call registered (sent again to a fresh frame); stale: a file the frame
- *   holds changed (the next query replaces it); over: aborts what the
- *   call still fetches once it ends.
+ *   files: what the call did with files. listed: the session's paths, read once per call. cache: the fetched bytes,
+ *   by path (each file counted once against fetched). sql: table bytes, by the name a query used. sqlCharged: the
+ *   bytes each file (by path) was charged against the SQL budget. sqlTurn: the previous query (queries run one at a
+ *   time). sent: the names the database frame has received. registered: every name a query of the call registered
+ *   (sent again to a new frame). stale: a file the frame holds has changed (the next query replaces the frame).
+ *   over: aborts the call's remaining fetches once the call ends.
  */
 
 /**
- * A change the code asked for, kept in `files.pending` until it is answered: Stop does not wait for it, but what
- * reports the stopped call does (core/runjs.js), so a change that lands is never left out.
+ * A file change the code requested, held in `files.pending` until it completes. Stop does not wait for it, but the
+ * code that reports the stopped call does (core/runjs.js), so a change that is saved is never left out of the report.
  * @template T
  * @param {FileActivity} files @param {Promise<T>} change
  * @returns {Promise<T>}
@@ -109,7 +111,7 @@ function pending(files, change) {
 }
 
 /**
- * The path a name gives (a leading "/" is allowed), or why it gives none.
+ * The file path for a name (a leading "/" is allowed). Throws an error that explains why when the name is not a path.
  * @param {string} name
  * @returns {string}
  */
@@ -121,19 +123,30 @@ export function pathOf(name) {
   return path;
 }
 
-/** Whether bytes are a PDF: its header may come after up to 1 KB of anything. @param {ArrayBuffer} bytes */
+/** Whether bytes are a PDF. The header may come after up to 1 KB of other bytes. @param {ArrayBuffer} bytes */
 export function isPdf(bytes) {
   return new TextDecoder("latin1").decode(new Uint8Array(bytes, 0, Math.min(bytes.byteLength, 1024))).includes("%PDF-");
 }
 
-/** A size as people read it. @param {number} bytes */
+/** A size in human-readable form (MiB or KiB). @param {number} bytes */
 function mib(bytes) {
   return bytes >= MiB ? `${(bytes / MiB).toFixed(1).replace(/\.0$/, "")} MiB` : `${Math.ceil(bytes / 1024)} KiB`;
 }
 
 /** @param {string} name */
+/** Thrown when a file held open for a view is no longer in the document frame's worker (the worker was restarted). */
+class GoneError extends Error {}
+
 /**
- * A queued job's promise, which rejects at once when the signal aborts (Stop), even while the job still waits its turn.
+ * @typedef {{name: string, html: (signal?: AbortSignal) => Promise<string>,
+ *            image: (page: number, box: string | null, signal?: AbortSignal) => Promise<ArrayBuffer>,
+ *            held: (sha: string, signal?: AbortSignal) => Promise<ArrayBuffer>, close: () => void}} DocumentHandle
+ *   a file held open in the document frame for a view (Sandbox.openDocument). html returns its HTML, image a PDF page
+ *   or a box of a page as PNG, and held an image the file contains, by its SHA-256.
+ */
+
+/**
+ * A queued job's promise that rejects immediately when the signal aborts (Stop), even while the job is still queued.
  * @template T @param {Promise<T>} promise @param {AbortSignal | undefined} signal @returns {Promise<T>}
  */
 function untilStopped(promise, signal) {
@@ -146,7 +159,7 @@ function untilStopped(promise, signal) {
   });
 }
 
-const RENDER_MS = 20_000; // to read one fetched page in the reading frame
+const RENDER_MS = 20_000; // time limit for reading one fetched page in the reading frame
 
 /** @param {string} name */
 function callBudget(name) {
@@ -160,29 +173,34 @@ function tooLargeToRead(name, size) {
     + "Query a table with sql() instead.");
 }
 
-class Frame {
+export class Frame {
   /**
    * @param {string} src
    * @param {Promise<Record<string, unknown>>} hello sent with the port, once the frame has loaded
-   * @param {(data: any) => void} onMessage what is not a reply, a ready or a pong
+   * @param {(data: any) => void} onMessage called for every message that is not a reply, ready or pong
+   * @param {{loadMs?: number, notLoaded?: string}} [options] loadMs: the time after creation within which the frame's
+   *   page must load; otherwise the frame is destroyed with the reason notLoaded (0 means no limit)
    */
-  constructor(src, hello, onMessage) {
+  constructor(src, hello, onMessage, { loadMs = 0, notLoaded = "did not load" } = {}) {
     /** @type {Map<number, {resolve: (data: any) => void, reject: (error: Error) => void}>} */
     this.waiting = new Map();
     this.next = 0;
-    /** Why this frame is no longer used, once it is not. @type {string | null} */
+    /** The reason this frame is no longer used, or null while it is in use. @type {string | null} */
     this.dead = null;
     this.pinged = 0;
+    /** How long a ping may go unanswered, and the reason given when the frame is then destroyed (watch). */
+    this.silence = { ms: SILENCE_MS, reason: "stopped responding" };
     /** @type {ReturnType<typeof setInterval> | 0} */
     this.heartbeat = 0;
-    /** Who waits for the next pong (see alive). @type {Set<() => void>} */
+    /** Callbacks waiting for the next pong (see alive). @type {Set<() => void>} */
     this.probes = new Set();
     this.isReady = false;
-    /** Whether silence is expected now (another frame of the same process is starting), so it is not counted. */
+    /** Whether missing pongs are expected now (another frame in the same process is starting) and not counted. */
     this.excused = () => false;
-    this.job = 0; // the call the database frame works for
-    this.names = ""; // the database frame: the file names it allows, one per line
-    /** The running call's ending, and what to do if the frame dies. @type {((data: any) => void) | null} */
+    this.job = 0; // the call that uses the database frame
+    this.names = ""; // for the database frame, the file names it allows, one per line
+    /** Handles the running call's final message; onDeath handles the frame's death.
+     * @type {((data: any) => void) | null} */
     this.onDone = null;
     /** @type {((reason: string) => void) | null} */
     this.onDeath = null;
@@ -196,8 +214,13 @@ class Frame {
       ready = resolve;
       failed = reject;
     });
-    this.ready.catch(() => {}); // a frame dropped before anyone waited for it
+    this.ready.catch(() => {}); // a frame destroyed before anything awaited ready
     this.failed = failed;
+    /** @type {() => void} */
+    let greet = () => {};
+    /** Resolves when the frame has received its port and the `hello` message (it answers pings from then on).
+     * @type {Promise<void>} */
+    this.greeted = new Promise((resolve) => { greet = resolve; });
     this.port.onmessage = ({ data }) => {
       if (this.dead || !data || typeof data !== "object") return;
       if (data.type === "pong") {
@@ -217,27 +240,32 @@ class Frame {
         onMessage(data);
       }
     };
+    hello.catch(() => {}); // a rejection before the frame has loaded is handled in the load listener (below)
     this.iframe = document.createElement("iframe");
     this.iframe.setAttribute("sandbox", "allow-scripts");
     this.iframe.hidden = true;
+    const loading = loadMs ? setTimeout(() => this.destroy(notLoaded), loadMs) : 0;
     this.iframe.addEventListener("load", () => {
+      clearTimeout(loading);
       hello.then((message) => {
-        if (!this.dead) this.iframe.contentWindow?.postMessage({ ...message, type: "hello" }, "*", [channel.port2]);
+        if (this.dead) return;
+        this.iframe.contentWindow?.postMessage({ ...message, type: "hello" }, "*", [channel.port2]);
+        greet();
       }, (/** @type {Error} */ error) => this.destroy(error.message));
     }, { once: true });
     this.iframe.src = src;
     document.body.append(this.iframe);
   }
 
-  /** @param {Record<string, unknown>} message @param {Transferable[]} [transfer] buffers handed over, not copied */
+  /** @param {Record<string, unknown>} message @param {Transferable[]} [transfer] buffers transferred, not copied */
   post(message, transfer = []) {
     if (!this.dead) this.port.postMessage(message, transfer);
   }
 
   /**
-   * Send a message and wait for its reply.
+   * Sends a message and waits for its reply.
    * @param {Record<string, unknown>} message
-   * @param {Transferable[]} [transfer] buffers handed over rather than copied
+   * @param {Transferable[]} [transfer] buffers transferred rather than copied
    * @returns {Promise<any>}
    */
   request(message, transfer = []) {
@@ -249,19 +277,27 @@ class Frame {
     });
   }
 
-  /** Ping while a call uses the frame; silence for SILENCE_MS means it is gone. @param {boolean} on */
+  /** Pings the frame while a call uses it; no pong for this.silence.ms means the frame is dead. @param {boolean} on */
   watch(on) {
-    if (on && (this.heartbeat || this.dead)) return; // already watched: never restart the clock
+    if (on && (this.heartbeat || this.dead)) return; // already watched; the timer is never restarted
     clearInterval(this.heartbeat);
     this.heartbeat = 0;
     this.pinged = 0;
     if (!on) return;
+    let last = performance.now();
+    let waited = false;
     this.heartbeat = setInterval(() => {
-      // Measured from the ping still unanswered, so a timer slowed down in a background tab is no false alarm.
-      // While the database or PDF frame starts (in the same process, it holds the process for seconds: DuckDB and its
-      // Excel extension), the code frame cannot answer: that silence is not counted.
+      // Measured from the unanswered ping, so a timer throttled in a background tab does not cause a false alarm.
+      // While the database or document frame starts in the same process, it blocks that process for seconds (DuckDB
+      // and its Excel extension), and the code frame cannot answer; missing pongs during that time are not counted.
+      // A late tick (this page was busy) may run before the pong queued behind it is handled, so the next tick decides.
+      const now = performance.now();
+      const late = now - last > 2 * PING_MS && !waited;
+      last = now;
+      waited = late;
+      if (late) return;
       if (this.excused()) this.pinged = 0;
-      else if (this.pinged && performance.now() - this.pinged > SILENCE_MS) this.destroy("stopped responding");
+      else if (this.pinged && now - this.pinged > this.silence.ms) this.destroy(this.silence.reason);
       else if (!this.pinged) {
         this.pinged = performance.now();
         this.post({ type: "ping" });
@@ -286,7 +322,7 @@ class Frame {
     });
   }
 
-  /** Throw the frame away: whatever waits on it fails with `reason`. @param {string} reason */
+  /** Destroys the frame; every request waiting on it fails with `reason`. @param {string} reason */
   destroy(reason) {
     if (this.dead) return;
     this.dead = reason;
@@ -318,35 +354,39 @@ export class Sandbox {
     this.renderer = null;
     /** @type {Promise<string> | null} */
     this.readableSource = null;
-    /** How many frames are starting now (the code frame's silence meanwhile is not counted). */
+    /** The number of frames currently starting (missing pongs from the code frame are not counted meanwhile). */
     this.starting = 0;
     this.disposed = false;
     this.jobs = 0;
-    /** The table files the database frame allows (it is replaced when one more is named). @type {Set<string>} */
+    /** The table file names the database frame allows (the frame is replaced when a name is added).
+     * @type {Set<string>} */
     this.tableNames = new Set();
     /** @type {Promise<unknown>} */
     this.queue = Promise.resolve();
-    /** d3 and linkedom as text, fetched once, for the code frame. @type {Promise<Record<string, string>> | null} */
+    /** d3, linkedom, the page reader and the net shim as text, fetched once, for the code frame.
+     * @type {Promise<Record<string, string>> | null} */
     this.libraries = null;
-    /** The call that is running. @type {Active | null} */
+    /** The running call. @type {Active | null} */
     this.active = null;
+    /** The number of files opened for a view so far (openDocument), used to give each one a new handle. */
+    this.documents = 0;
   }
 
   /**
-   * Run code, after any call before it has ended. Rejects with an AbortError if `signal` aborts (Stop): the
-   * worker is ended at once and nothing is reported.
+   * Runs code once any earlier call has ended. Rejects with an AbortError if `signal` aborts (Stop); the worker is
+   * terminated immediately and nothing is reported.
    * @param {string} code
    * @param {AbortSignal} [signal]
-   * @param {{drive?: Drive | null, files?: FileActivity, net?: Net | null}} [options] drive: the session's files; files:
-   *   where to record what the call does with files and the web (the caller keeps it, so what was done before a Stop
-   *   is known); net: the web, through the relay (none: fetch() fails)
+   * @param {{drive?: Drive | null, files?: FileActivity, net?: Net | null}} [options] drive: the session's files.
+   *   files: the record of what the call does with files and the web (the caller holds it, so what was done before a
+   *   Stop is known). net: web access through the relay (without it, fetch() fails).
    * @returns {Promise<RunOutcome>}
    */
   run(code, signal, { drive = null, files = emptyActivity(), net = null } = {}) {
     const turn = this.queue.then(() => {
-      signal?.throwIfAborted(); // stopped while it waited (another session's call ran): it never starts
-      // import("https://…") of the code loads through the relay: __import (frames/netshim.js, scan.js); an import
-      // declaration, as at the top of a module, becomes such a call first
+      signal?.throwIfAborted(); // stopped while queued (another session's call was running), so it never starts
+      // the code's import("https://…") loads through the relay via __import (frames/netshim.js, scan.js); an import
+      // declaration, as at the top of a module, is first rewritten into such a call
       const own = /** @type {(code: string) => string} */ (/** @type {any} */ (globalThis).__rewriteImports)(importCalls(code));
       return this.#job({ type: "run", code: own }, signal, drive, 0, files, net);
     });
@@ -354,7 +394,8 @@ export class Sandbox {
     return untilStopped(turn, signal);
   }
 
-  /** A frame starting: until it is ready (or failed), the code frame's silence is not counted. @param {Frame} frame */
+  /** Registers a starting frame; until it is ready or has failed, missing pongs from the code frame are not counted.
+   * @param {Frame} frame */
   #starts(frame) {
     this.starting++;
     let over = false;
@@ -364,11 +405,11 @@ export class Sandbox {
       clearTimeout(timer);
       this.starting--;
     };
-    const timer = setTimeout(done, 20_000); // a frame that never gets ready excuses no more silence than this
+    const timer = setTimeout(done, 20_000); // a frame that never becomes ready excuses missing pongs only this long
     frame.ready.then(done, done);
   }
 
-  /** Throw the frames away (signing out): nothing of this person's stays in the page, and nothing starts again. */
+  /** Destroys the frames (signing out), so that none of the user's data stays in the page and no frame starts again. */
   dispose() {
     this.disposed = true;
     this.code?.destroy("closed");
@@ -378,7 +419,7 @@ export class Sandbox {
   }
 
   /**
-   * The stylesheets a fetched page links to (absolute web addresses, a few at most), found in the reading frame.
+   * The stylesheets a fetched page links to (absolute URLs, at most a few), found in the reading frame.
    * @param {string} html @param {string} url @param {AbortSignal} [signal]
    * @returns {Promise<string[]>}
    */
@@ -387,11 +428,11 @@ export class Sandbox {
     return Array.isArray(reply.links) ? reply.links.filter((link) => typeof link === "string") : [];
   }
 
-  /** The reading frame, made when first needed and kept warm; laid out, out of sight. */
+  /** The reading frame, created when first needed and then kept loaded. It is laid out but not visible. */
   #renderer() {
     if (!this.renderer || this.renderer.dead) {
       const frame = new Frame(`${this.assets}/frames/render.html`, Promise.resolve({}), () => {});
-      frame.iframe.hidden = false; // a page is judged as it would be seen, so it must be laid out
+      frame.iframe.hidden = false; // a page is evaluated as it would be displayed, so the frame must be laid out
       frame.iframe.style.cssText = "position:fixed;left:-20000px;top:0;width:1280px;height:2000px;border:0;"
         + "visibility:hidden;pointer-events:none";
       frame.iframe.setAttribute("aria-hidden", "true");
@@ -402,7 +443,8 @@ export class Sandbox {
   }
 
   /**
-   * Ask the reading frame, within RENDER_MS and until Stop; a frame that does not answer in time is replaced.
+   * Sends a request to the reading frame, with a limit of RENDER_MS and until Stop. A frame that does not reply in time
+   * is replaced.
    * @param {Record<string, unknown>} message @param {AbortSignal | undefined} signal
    */
   async #rendered(message, signal) {
@@ -423,7 +465,7 @@ export class Sandbox {
       if (typeof reply.error === "string") throw new Error(reply.error);
       return reply;
     } catch (error) {
-      if (signal?.aborted || /too long/.test(String(error))) frame.destroy("stopped"); // the work there goes with it
+      if (signal?.aborted || /too long/.test(String(error))) frame.destroy("stopped"); // this also ends the work in it
       throw error;
     } finally {
       clearTimeout(timer);
@@ -456,7 +498,7 @@ export class Sandbox {
       own("frames/scan.js"), own("frames/netshim.js")])
       .then(([d3, linkedom, readable, scan, net]) => ({ d3, linkedom, readable, net: `${scan}\n${net}` }));
     this.libraries.catch(() => {
-      this.libraries = null; // try again with the next frame
+      this.libraries = null; // fetched again for the next frame
     });
     return this.libraries;
   }
@@ -507,7 +549,7 @@ export class Sandbox {
         frame.onDone = null;
         frame.onDeath = null;
         this.active = null;
-        active.over.abort(); // files still on their way belong to no one now
+        active.over.abort(); // fetches still in progress no longer belong to any call
         this.#tidyReader(active.reads.size > 0);
         await this.#tidy(job, usedDatabase, active.queries.size > 0);
         settle();
@@ -515,14 +557,16 @@ export class Sandbox {
       const took = () => Math.round((performance.now() - started) / 10) / 100;
       /** @param {Omit<RunOutcome, "seconds">} outcome */
       const finish = (outcome) => void close(() => resolve({ ...outcome, seconds: took(),
-        files })); // the call's own record: a change still on its way joins it when answered
-      /** The job itself drops its frame: this is not a crash, so it says what happened. @param {string} why */
+        files })); // the call's own record; a file change still in progress is added to it when it completes
+      /** The job destroys its own frame. This is not a crash, so onDeath is cleared and `why` gives the actual cause.
+       * @param {string} why */
       const drop = (why) => {
         frame.onDeath = null;
         frame.destroy(why);
       };
 
-      /** Deadline: ask the frame to end the worker; whatever it printed until then still counts. @param {string} why */
+      /** At the deadline, asks the frame to terminate the worker; the console output up to then is still reported.
+       * @param {string} why */
       const cancel = (why) => {
         if (over) return;
         if (!frame.isReady) {
@@ -537,7 +581,7 @@ export class Sandbox {
           finish({ status: "error", error: why });
         }, GRACE_MS);
       };
-      // Stop: the worker ends now, nothing is reported. A frame that was still starting is not waited for.
+      // On Stop, the worker is terminated now and nothing is reported. A frame still starting is not waited for.
       const stop = () => {
         if (!frame.isReady) drop("stopped before it started");
         else frame.post({ type: "cancel", job });
@@ -546,8 +590,8 @@ export class Sandbox {
       signal?.addEventListener("abort", stop, { once: true });
 
       frame.onDeath = async () => {
-        // The other frames may have shared the frame's process (Chrome puts frames of one site together), and so
-        // its end: one that does not answer goes too, before the next call could send it work.
+        // The other frames may have shared this frame's process (Chrome puts frames of one site in one process) and
+        // so have ended with it. One that does not answer a ping is destroyed too, before the next call sends it work.
         await Promise.all([this.database, this.reader].map(async (other) => {
           if (other && !other.dead && !(await other.alive(1000))) other.destroy("stopped responding");
         }));
@@ -557,14 +601,14 @@ export class Sandbox {
       frame.onDone = (data) => {
         /** @type {Omit<RunOutcome, "seconds">} */
         const outcome = { status: typeof data.error === "string" ? "error" : "ok" };
-        if (typeof data.value === "string") outcome.value = data.value; // "" too: the code did return it
+        if (typeof data.value === "string") outcome.value = data.value; // including "": the code did return it
         for (const key of /** @type {const} */ (["svg", "error", "console"])) {
           if (typeof data[key] === "string" && data[key]) outcome[key] = data[key];
         }
         if (typeof data.svgChars === "number") outcome.svgChars = data.svgChars;
         if (data.read && typeof data.read === "object") {
           outcome.read = { title: String(data.read.title ?? ""), text: String(data.read.text ?? ""),
-            chars: Number(data.read.chars) || 0 };
+            chars: Number(data.read.chars) || 0, scripts: data.read.scripts === true };
         }
         finish(outcome);
       };
@@ -572,23 +616,24 @@ export class Sandbox {
         if (over) return;
         frame.watch(true);
         frame.post({ ...work, job });
-      }, () => {}); // a frame that failed to start: onDeath has said so, or the deadline will
+      }, () => {}); // a frame that failed to start is reported by onDeath or by the deadline
     });
   }
 
-  /** A message from the code frame that is not a reply: the call's result, or a request from its code. @param {any} data */
+  /** Handles a message from the code frame that is not a reply: the call's result or a request from its code.
+   * @param {any} data */
   #heard(data) {
     const frame = this.code;
     const active = this.active;
-    if (!frame || !active || data.job !== active.job) return; // not the call that is running: dropped
+    if (!frame || !active || data.job !== active.job) return; // dropped when it is not from the running call
     if (data.type === "done") {
       frame.onDone?.(data);
     } else if (data.type === "ask" && Number.isInteger(data.n) && !active.asks.has(data.n)) {
-      // fs, sql and pdf: at most MAX_OPEN_ASKS waiting at once; web requests wait their turn instead (net.js)
+      // at most MAX_OPEN_ASKS fs, sql and doc requests may be pending at once; web requests are queued instead (net.js)
       const web = data.op === "net";
       if (!web && active.asks.size - (active.webOpen ?? 0) >= MAX_OPEN_ASKS) {
         frame.post({ type: "answer", job: active.job, n: data.n,
-          error: `At most ${MAX_OPEN_ASKS} requests (fs, sql, pdf) can wait at once: await some before asking for more.` });
+          error: `At most ${MAX_OPEN_ASKS} file, SQL, or document requests can be pending at once. Await an existing request before starting another.` });
         return;
       }
       active.asks.add(data.n);
@@ -623,10 +668,10 @@ export class Sandbox {
         } finally {
           active.queries.delete(n);
         }
-      } else if (op === "pdf") {
-        active.reads.add(n); // before any wait: a call that ends meanwhile finds the read and ends it
+      } else if (op === "doc") {
+        active.reads.add(n); // added before any await, so a call that ends in the meantime finds the read and ends it
         try {
-          answer = { value: await this.#pdf(active, String(args?.name)) };
+          answer = { value: await this.#doc(active, String(args?.name)) };
         } finally {
           active.reads.delete(n);
         }
@@ -635,18 +680,19 @@ export class Sandbox {
       answer = { error: error instanceof Error ? error.message : String(error) };
     }
     const transfer = answer.value instanceof Uint8Array ? [answer.value.buffer]
-      : /** @type {any} */ (answer.value)?.bytes instanceof ArrayBuffer ? [/** @type {any} */ (answer.value).bytes] : []; // made for this answer
+      : /** @type {any} */ (answer.value)?.bytes instanceof ArrayBuffer ? [/** @type {any} */ (answer.value).bytes] : []; // created for this answer only
     if (this.active === active) frame.post({ type: "answer", job: active.job, n, ...answer }, transfer);
   }
 
-  /** The drive, or why there is none. @param {Active} active */
+  /** The call's drive. Throws when the call has none. @param {Active} active */
   #drive(active) {
     if (!active.drive) throw new Error("The files cannot be reached here.");
     return active.drive;
   }
 
   /**
-   * A web request of the code (its fetch()), through the relay while the web is on; at most MAX_NET in a call.
+   * A web request from the code (its fetch()), sent through the relay to a site the session may access; at most
+   * MAX_NET per call.
    * @param {Active} active @param {any} args
    */
   async #net(active, args) {
@@ -656,7 +702,7 @@ export class Sandbox {
     let headers = {};
     try {
       headers = JSON.parse(String(args?.headers ?? "{}"));
-    } catch { /* none */ }
+    } catch { /* no headers */ }
     const method = String(args?.method || "GET");
     try {
       const got = await active.net({ url: String(args?.url), method, headers,
@@ -670,7 +716,7 @@ export class Sandbox {
   }
 
   /**
-   * Note what the call did with a file.
+   * Records what the call did with a file.
    * @param {Active} active @param {"read" | "written"} kind @param {string} path
    */
   #did(active, kind, path) {
@@ -679,8 +725,9 @@ export class Sandbox {
   }
 
   /**
-   * A file's bytes for this call, fetched once per call and counted once against the call's budget. One larger than `max` (what its use allows) or than what is left of the budget is not
-   * fetched; `tooLarge` says why for the first.
+   * A file's bytes for this call, fetched once per call and counted once against the call's budget. A file larger
+   * than `max` (the limit for its use) or than the remaining budget is not fetched; in the first case, the error comes
+   * from `tooLarge`.
    * @param {Active} active
    * @param {string} name
    * @param {number} max
@@ -695,13 +742,13 @@ export class Sandbox {
       const cap = Math.min(max, left);
       if (cap <= 0) throw callBudget(name);
       const drive = this.#drive(active);
-      active.fetched += cap; // set aside before it comes, so reads at once never pass the budget together
+      active.fetched += cap; // reserved before the bytes arrive, so concurrent reads never exceed the budget together
       bytes = drive.fetch(path, cap).then((got) => {
         active.fetched += got.byteLength - cap;
         this.#did(active, "read", path);
         return got;
       }, (/** @type {any} */ error) => {
-        active.fetched -= cap; // not read: it costs nothing, and a later read tries again
+        active.fetched -= cap; // not read, so nothing is charged, and a later read tries again
         active.cache.delete(path);
         if (active.over.signal.aborted) throw new Error("The call has ended.");
         if (error instanceof RangeError && typeof (/** @type {any} */ (error).size) === "number") {
@@ -733,8 +780,8 @@ export class Sandbox {
   }
 
   /**
-   * Save what the code wrote: a new file, or a new version of the one at that path. Within the call's limits; none
-   * starts once the call has ended, and one already sent lands even if the call ends meanwhile.
+   * Saves what the code wrote, as a new file or a new version of the file at that path, within the call's limits. No
+   * write starts once the call has ended, and a write already sent is saved even if the call ends in the meantime.
    * @param {Active} active
    * @param {string} name
    * @param {unknown} bytes
@@ -756,42 +803,41 @@ export class Sandbox {
     } catch (/** @type {any} */ error) {
       throw new Error(`${path} could not be written${error?.message ? `: ${error.message}` : "."}`);
     }
-    active.cache.set(got, Promise.resolve(bytes)); // readable by the rest of this call as it is now
-    this.#forgetTable(active, got, false); // a query from here on reads it as it is now
+    active.cache.set(got, Promise.resolve(bytes)); // the rest of this call reads the new content
+    this.#forgetTable(active, got, false); // a later query reads the new content
     this.#did(active, "written", got);
     void active.listed?.then((paths) => {
-      if (!paths.includes(got)) paths.unshift(got); // a listing read in this call learns of it
+      if (!paths.includes(got)) paths.unshift(got); // added to the listing already read in this call
     }, () => {});
     return got;
   }
 
   /**
-   * A PDF as HTML, read by digpdf in the PDF frame, which is started on the first read and kept warm.
+   * A PDF, Word, Excel or PowerPoint file as HTML, read by digpdf in the document frame, which starts on the first read
+   * and is then kept loaded.
    * @param {Active} active
    * @param {string} name
    * @returns {Promise<{html: string, notes: string[]}>}
    */
-  async #pdf(active, name) {
-    const bytes = await this.#bytes(active, name, MAX_PDF_BYTES,
-      (size) => new Error(`${name} is too large to read (${mib(size)}; at most ${mib(MAX_PDF_BYTES)}).`));
+  async #doc(active, name) {
+    const bytes = await this.#bytes(active, name, MAX_DOC_BYTES,
+      (size) => new Error(`${name} is too large to read (${mib(size)}; at most ${mib(MAX_DOC_BYTES)}).`));
     if (this.active !== active) throw new Error("The call has ended."); // no frame is started for an ended call
-    if (bytes.byteLength > MAX_PDF_BYTES) throw new Error(`${name} is too large to read (${mib(bytes.byteLength)}).`);
+    if (bytes.byteLength > MAX_DOC_BYTES) throw new Error(`${name} is too large to read (${mib(bytes.byteLength)}).`);
     const reader = await this.#reader();
     if (this.active !== active || reader.dead) throw new Error("The call has ended.");
     const copy = bytes.slice(0);
-    const reply = await this.#ask(reader, { type: "pdf", name, bytes: copy }, [copy]);
+    const reply = await this.#ask(reader, { type: "doc", name, bytes: copy }, [copy]);
     if (this.active !== active) throw new Error("The call has ended.");
     return { html: String(reply.html), notes: Array.isArray(reply.notes) ? reply.notes.map(String) : [] };
   }
 
   /**
-   * A web page read_url fetched, as text. HTML is laid out in the reading frame with the stylesheets it linked
-   * (css, fetched through the relay), and what a person would not see is taken out, counted and handed back apart
-   * (hiddenTexts: for the person, never the model). A PDF is first turned into HTML by the PDF frame, its hidden
-   * text removed and counted, and read in the code frame (core/readable.js). It takes its turn after any call,
-   * as a call does, and Stop (the signal) ends it at once.
+   * A web page that read_url fetched, as text. A PDF is first converted to HTML by the document frame, and hidden is
+   * the count in that frame's reply. The HTML is read in the code frame (core/readable.js). Like a call, the read waits
+   * in the queue until any running call has ended, and Stop (the signal) ends it immediately.
    * @param {{html?: string, pdf?: ArrayBuffer, url: string, css?: {url: string, css: string}[]}} page
-   *   css: each stylesheet fetched, by the address the page linked it at
+   *   css: each fetched stylesheet, by the URL the page linked it from (#readPage does not use it)
    * @param {AbortSignal} [signal]
    * @returns {Promise<ReadPage & {hidden: number, hiddenTexts?: {text: string, kind: string}[]}>}
    */
@@ -802,8 +848,9 @@ export class Sandbox {
   }
 
   /**
-   * Page n (from 1) of a PDF, or the box "x0,y0,x1,y1" of it on digpdf's 0-1000 grid, drawn by digpdf as PNG (2 pixels
-   * per point; a box gets up to 2000 pixels on its long side). It takes its turn after any call, as a call does.
+   * Page n (from 1) of a PDF, or the box "x0,y0,x1,y1" of that page on digpdf's 0-1000 grid, rendered by digpdf as PNG
+   * (2 pixels per point; a box gets up to 2000 pixels on its long side). Like a call, it waits in the queue until any
+   * running call has ended.
    * @param {ArrayBuffer} pdf @param {string} name @param {number} page @param {string | null} box
    * @param {AbortSignal} [signal]
    * @returns {Promise<ArrayBuffer>}
@@ -814,11 +861,120 @@ export class Sandbox {
       if (!frame) throw new DOMException("Stopped", "AbortError");
       const copy = pdf.slice(0);
       const reply = await this.#ask(frame, { type: "image", name, bytes: copy, page, box }, [copy]);
-      if (!(reply.png instanceof ArrayBuffer)) throw new Error("digpdf drew nothing.");
-      return reply.png;
+      if (!(reply.image instanceof ArrayBuffer)) throw new Error("digpdf drew nothing.");
+      return reply.image;
     }, signal, 0));
     this.queue = turn.catch(() => {});
     return untilStopped(turn, signal);
+  }
+
+  /**
+   * digpdf's HTML of a PDF, Word, Excel or PowerPoint file, outside a call. Search indexes it in pieces, so the HTML is
+   * returned whole, without the size limit on the HTML that code receives. Like a call, it waits in the queue until
+   * any running call has ended.
+   * @param {ArrayBuffer} bytes @param {string} name @param {AbortSignal} [signal]
+   * @returns {Promise<string>}
+   */
+  documentHtml(bytes, name, signal) {
+    if (bytes.byteLength > MAX_DOC_BYTES) return Promise.reject(new Error(`${name} is too large to read (${mib(bytes.byteLength)}).`));
+    const turn = this.queue.then(() => signal?.throwIfAborted()).then(() => this.#onReader(async ({ reader }) => {
+      const frame = await reader();
+      if (!frame) throw new DOMException("Stopped", "AbortError");
+      const copy = bytes.slice(0);
+      const reply = await this.#ask(frame, { type: "doc", name, bytes: copy, whole: true }, [copy]);
+      return String(reply.html);
+    }, signal, 0));
+    this.queue = turn.catch(() => {});
+    return untilStopped(turn, signal);
+  }
+
+  /**
+   * An image contained in a PDF, Word, Excel or PowerPoint file, by its SHA-256 (data-sha256 in the file's HTML), in
+   * the format stored in the file (digpdf returns PDF images as JPEG or PNG). Like a call, it waits in the queue until
+   * any running call has ended.
+   * @param {ArrayBuffer} bytes @param {string} name @param {string} sha
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<ArrayBuffer>}
+   */
+  heldImage(bytes, name, sha, signal) {
+    const turn = this.queue.then(() => signal?.throwIfAborted()).then(() => this.#onReader(async ({ reader }) => {
+      const frame = await reader();
+      if (!frame) throw new DOMException("Stopped", "AbortError");
+      const copy = bytes.slice(0);
+      const reply = await this.#ask(frame, { type: "image", name, bytes: copy, sha }, [copy]);
+      if (!(reply.image instanceof ArrayBuffer)) throw new Error("digpdf gave no image.");
+      return reply.image;
+    }, signal, 0));
+    this.queue = turn.catch(() => {});
+    return untilStopped(turn, signal);
+  }
+
+  /**
+   * A file held open in the document frame for one view of it (the panel's view). The file is sent there once, and
+   * its HTML, rendered pages and contained images are read from that copy. Like a call, each read waits in the queue
+   * until any running call has ended. An aborted signal cancels a read that has not started and stops waiting for one
+   * in progress, which runs to completion because the frame is not stopped for a view. close() releases the copy.
+   * @param {ArrayBuffer} bytes @param {string} name
+   * @returns {DocumentHandle}
+   */
+  openDocument(bytes, name) {
+    const handle = `view-${++this.documents}`;
+    /** @type {Frame | null} the frame that holds the copy */
+    let holder = null;
+    let closed = false;
+    /** @param {Frame} frame */
+    const ensure = async (frame) => {
+      if (holder === frame) return;
+      const copy = bytes.slice(0);
+      await this.#ask(frame, { type: "open", handle, bytes: copy }, [copy]);
+      if (closed) { // closed while the copy was being sent, so the copy is released
+        frame.request({ type: "close", handle }).catch(() => {});
+        throw new DOMException("The document view was closed.", "AbortError");
+      }
+      holder = frame;
+    };
+    /** @template T @param {(frame: Frame) => Promise<T>} work @param {AbortSignal | undefined} signal @returns {Promise<T>} */
+    const turn = (work, signal) => {
+      const run = this.queue.then(() => {
+        if (closed) throw new DOMException("The document view was closed.", "AbortError");
+        signal?.throwIfAborted();
+      }).then(() => this.#onReader(async ({ reader }) => {
+        const frame = await reader();
+        if (!frame) throw new DOMException("Stopped", "AbortError");
+        await ensure(frame);
+        try {
+          return await work(frame);
+        } catch (error) {
+          if (!(error instanceof GoneError)) throw error;
+          holder = null; // the worker was restarted; the copy is sent again, once
+          await ensure(frame);
+          return await work(frame);
+        }
+      }, undefined, 0));
+      this.queue = run.catch(() => {});
+      return untilStopped(run, signal);
+    };
+    return {
+      name,
+      html: (signal) => turn(async (frame) => String((await this.#ask(frame, { type: "doc", name, handle, whole: true })).html), signal),
+      image: (page, box, signal) => turn(async (frame) => {
+        const reply = await this.#ask(frame, { type: "image", name, handle, page, box });
+        if (!(reply.image instanceof ArrayBuffer)) throw new Error("digpdf drew nothing.");
+        return reply.image;
+      }, signal),
+      held: (sha, signal) => turn(async (frame) => {
+        const reply = await this.#ask(frame, { type: "image", name, handle, sha });
+        if (!(reply.image instanceof ArrayBuffer)) throw new Error("digpdf gave no image.");
+        return reply.image;
+      }, signal),
+      close: () => {
+        if (closed) return;
+        closed = true;
+        const frame = holder;
+        holder = null;
+        if (frame && !frame.dead) frame.request({ type: "close", handle }).catch(() => {}); // not queued, so it does not wait for other work
+      },
+    };
   }
 
   /** @param {{html?: string, pdf?: ArrayBuffer, url: string, css?: {url: string, css: string}[]}} page @param {AbortSignal | undefined} signal */
@@ -831,26 +987,27 @@ export class Sandbox {
         const frame = await reader();
         if (!frame) throw new DOMException("Stopped", "AbortError");
         const copy = pdf.slice(0);
-        const reply = await this.#ask(frame, { type: "pdf", name: "page.pdf", bytes: copy }, [copy]);
+        const reply = await this.#ask(frame, { type: "doc", name: "page.pdf", bytes: copy }, [copy]);
         return { html: String(reply.html), hidden: Number(reply.hidden) || 0 };
       }, signal, 0);
       ({ html, hidden } = read);
     }
-    // The PDF's reading is part of the page's time.
+    // The time spent reading the PDF counts against the page's deadline.
     const outcome = await this.#job({ type: "read", html, url }, signal, null, performance.now() - started);
     if (outcome.status !== "ok" || !outcome.read) throw new Error(outcome.error ?? "The page could not be read.");
     return { ...outcome.read, hidden };
   }
 
   /**
-   * Work on the PDF frame outside a call (a preview of hidden text, a fetched PDF): the frame is the work's from
-   * the moment it asks for it (no call runs meanwhile), so when time runs out or the signal aborts, the frame
-   * goes with it, started or not: digpdf cannot be interrupted, and its answer would belong to no one. Work that
-   * was stopped touches nothing after its next wait; its downloads are called off with it (`signal`).
+   * Runs work on the document frame outside a call (a preview of hidden text, a fetched PDF). The work has exclusive
+   * use of the frame from the moment it requests it (no call runs meanwhile), so when the time limit is reached or the
+   * signal aborts, the frame is destroyed, whether the work in it has started or not. digpdf cannot be interrupted,
+   * and its result would belong to no work. Stopped work changes nothing after its next await; its downloads are
+   * aborted with it (`signal`).
    * @template T
    * @param {(turn: {stopped: () => boolean, reader: () => Promise<Frame | null>, signal: AbortSignal}) => Promise<T>} work
    * @param {AbortSignal | undefined} signal
-   * @param {number} spentMs time already spent: the work's deadline is shorter
+   * @param {number} spentMs time already spent, by which the work's deadline is shortened
    * @returns {Promise<T>}
    */
   async #onReader(work, signal, spentMs) {
@@ -868,7 +1025,7 @@ export class Sandbox {
       if (usesReader) this.reader?.destroy(error.message);
       fail(error);
     };
-    const timer = setTimeout(() => stop(new Error("PDF reader timed out.")),
+    const timer = setTimeout(() => stop(new Error("The document reader timed out.")),
       Math.max(0, this.deadlineMs - spentMs));
     const leave = () => stop(new DOMException("The session was closed.", "AbortError"));
     signal?.addEventListener("abort", leave, { once: true });
@@ -882,26 +1039,26 @@ export class Sandbox {
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", leave);
-      if (usesReader) this.reader?.watch(false); // no call runs meanwhile: this was the frame's only work
+      if (usesReader) this.reader?.watch(false); // no call runs meanwhile, so this was the frame's only work
     }
   }
 
-  /** The PDF frame, started on the first read and kept warm. @returns {Promise<Frame>} */
+  /** The document frame, started on the first read and then kept loaded. @returns {Promise<Frame>} */
   async #reader() {
-    if (this.disposed) throw new Error("The PDF reader is closed.");
+    if (this.disposed) throw new Error("The document reader is closed.");
     if (!this.reader || this.reader.dead) {
-      this.reader = new Frame(`${this.assets}/frames/pdf.html`, Promise.resolve({}), () => {});
+      this.reader = new Frame(`${this.assets}/frames/doc.html`, Promise.resolve({}), () => {});
       this.#starts(this.reader);
     }
     const reader = this.reader;
     await reader.ready.catch((/** @type {Error} */ error) => {
-      throw new Error(`The PDF reader could not start: ${error.message}`);
+      throw new Error(`The document reader could not start: ${error.message}`);
     });
     return reader;
   }
 
   /**
-   * One request to the PDF frame, watched while it runs.
+   * Sends one request to the document frame, with the heartbeat on while it runs.
    * @param {Frame} reader
    * @param {Record<string, unknown>} message
    * @param {Transferable[]} [transfer]
@@ -909,14 +1066,14 @@ export class Sandbox {
   async #ask(reader, message, transfer) {
     reader.watch(true);
     const reply = await reader.request(message, transfer).catch((/** @type {Error} */ error) => {
-      throw new Error(`The PDF reader ${error.message}; the next read starts a fresh one.`);
+      throw new Error(`The document reader ${error.message}; the next read starts a fresh one.`);
     });
-    if (typeof reply.error === "string") throw new Error(reply.error);
+    if (typeof reply.error === "string") throw reply.gone ? new GoneError(reply.error) : new Error(reply.error);
     return reply;
   }
 
   /**
-   * CSV and other text as a string; anything else (Excel, a PDF, a picture) as bytes.
+   * CSV and other text as a string; anything else (Excel, a PDF, an image) as bytes.
    * @param {Active} active
    * @param {string} name
    */
@@ -927,11 +1084,12 @@ export class Sandbox {
   }
 
   /**
-   * A file the call's queries may have read changed (replaced, or refused as changed or gone): the names they gave
-   * it are dropped (a gone one is not sent again), and a database that holds it is marked to be replaced when the
-   * next query starts (never under a query that runs now; that query sends the call's files to a fresh one, this
-   * file as it is now), since a frame never registers a name twice. A change answered after the call ended touches
-   * nothing: the frame may be another call's by then.
+   * Handles a change to a file that the call's queries may have read (replaced, or refused because it changed or was
+   * deleted). The names the queries used for it are dropped (a deleted one is not sent again), and a database frame
+   * that holds it is marked to be replaced when the next query starts, because a frame never registers a name twice.
+   * The frame is never replaced during a running query; the next query sends the call's files, with this file's
+   * current content, to a new frame. A change completed after the call ended has no effect, because the frame may
+   * belong to another call by then.
    * @param {Active} active @param {string} path @param {boolean} gone
    */
   #forgetTable(active, path, gone) {
@@ -943,24 +1101,24 @@ export class Sandbox {
         return false;
       }
     };
-    // Held for a query (one may be on its way to the frame with these bytes now) or in the frame: either way, the
-    // next query starts on a fresh frame.
+    // The file is held for a query (one may be sending these bytes to the frame now) or in the frame; in both cases,
+    // the next query starts on a new frame.
     if ([...active.sql.keys(), ...active.sent].some(same)) active.stale = true;
     for (const name of [...active.sql.keys()]) if (same(name)) active.sql.delete(name);
     if (gone) for (const name of [...active.registered]) if (same(name)) active.registered.delete(name);
   }
 
   /**
-   * The bytes of the table files a query names, fetched once per call, one after another, each within what is
-   * left of the call's SQL budget (a file counted once, however it is named), and checked: a PDF is never handed
-   * to DuckDB (it still counts against the call's fetches).
+   * The bytes of the table files a query names, fetched once per call, one after another, each within the remainder
+   * of the call's SQL budget (a file is counted once, whatever name it is used under). A PDF is never sent to DuckDB
+   * (its bytes still count against the call's fetches).
    * @param {Active} active
-   * @param {string[]} names as the query names them
+   * @param {string[]} names as the query gives them
    * @returns {Promise<ArrayBuffer[]>}
    */
   async #tableBytes(active, names) {
     /** @type {Promise<ArrayBuffer>[]} */
-    const got = []; // this query's own: a change meanwhile may drop the call's entry, never these
+    const got = []; // this query's own list; a file change in the meantime may drop the call's entry, but not these
     for (const name of names) {
       const held = active.sql.get(name);
       if (held) {
@@ -968,20 +1126,20 @@ export class Sandbox {
         continue;
       }
       const key = pathOf(name);
-      const paid = active.sqlCharged.get(key) ?? 0; // what this file (under any name, at any version) was charged
+      const paid = active.sqlCharged.get(key) ?? 0; // the bytes charged for this file (under any name, at any version)
       const cap = MAX_SQL_BYTES - active.sqlBytes + paid;
       const tooMuch = () => new Error(`sql() can use at most ${mib(MAX_SQL_BYTES)} of files in one call; ${name} `
         + "would pass that.");
       if (cap <= 0) throw tooMuch();
       const bytes = this.#bytes(active, name, cap, tooMuch).then((got) => {
-        if (isPdf(got)) throw new Error(`${name} is a PDF, not a table: read it with pdf.html().`);
+        if (isPdf(got)) throw new Error(`${name} is a PDF, not a table. Use read_file to read it, or digpdf.html() in run_js for programmatic parsing.`);
         return got;
       });
       active.sql.set(name, bytes);
       got.push(bytes);
       try {
         const size = (await bytes).byteLength;
-        // Charged by its size now (also one the call held already, or a larger version after a write).
+        // Charged by its current size (also a file the call already held, or a larger version after a write).
         if (size > paid) {
           if (active.sqlBytes + size - paid > MAX_SQL_BYTES) throw tooMuch();
           active.sqlBytes += size - paid;
@@ -996,8 +1154,8 @@ export class Sandbox {
   }
 
   /**
-   * A query in the database frame, over the files it names. One query of a call at a
-   * time: each may replace the frame and spend the budget.
+   * Runs a query in the database frame over the files it names. A call runs one query at a time, because each query
+   * may replace the frame and spend the budget.
    * @param {Active} active
    * @param {string} query
    * @param {string[] | null} files
@@ -1009,51 +1167,51 @@ export class Sandbox {
   }
 
   /**
-   * The frame allows every table file a query of this page has named (it is replaced, and the
-   * call's files sent to it again, when one more is named, once that file's bytes are in hand); only the files a
-   * query of this call named are registered in it. Each goes to the frame once per call, with the first query that
-   * needs it.
+   * The database frame allows every table file name that a query on this page has used. When a name is added, the
+   * frame is replaced once that file's bytes have been fetched, and the call's files are sent to the new frame. Only
+   * the files named by a query of this call are registered in it. Each file is sent to the frame once per call, with
+   * the first query that needs it.
    * @param {Active} active
    * @param {string} query
    * @param {string[] | null} files
    */
   async #query(active, query, files) {
     if (this.active !== active) throw new Error("The call has ended.");
-    if (active.stale) { // a file it holds changed: no query runs now (they take turns), so it goes here
+    if (active.stale) { // a file the frame holds changed; no query runs now (one at a time), so it is replaced here
       active.stale = false;
       active.sent.clear();
       if (this.database && !this.database.dead) this.database.destroy("a file it held changed");
     }
-    // Without files, the table files the query names in quotes ('data.csv', 'report/sales.xlsx') are its files.
+    // When files is not given, the table files the query names in quotes ('data.csv', 'report/sales.xlsx') are used.
     const named = [...query.matchAll(/'([^']+\.(?:csv|tsv|xlsx))'/gi)].map((m) => m[1]);
     const wanted = [...new Set(files ?? named)];
     for (const name of wanted) {
-      pathOf(name); // a path of the session's files
+      pathOf(name); // throws if the name is not a path of the session's files
       if (!TABLE.test(name)) throw new Error(`${JSON.stringify(name)} is not a table file (CSV, TSV or Excel).`);
     }
     const needed = [...new Set([...wanted, ...active.registered])];
-    const bytes = await this.#tableBytes(active, needed); // before the frame changes for them
+    const bytes = await this.#tableBytes(active, needed); // fetched before the frame is replaced for them
     if (this.active !== active) throw new Error("The call has ended.");
     const fresh = needed.filter((name) => !this.tableNames.has(name));
     if (fresh.length) {
       if (this.tableNames.size + fresh.length > MAX_TABLE_NAMES) {
-        this.tableNames = new Set(needed); // start over with what this call needs
+        this.tableNames = new Set(needed); // reset to the files this call needs
       }
       for (const name of fresh) this.tableNames.add(name);
     }
     const names = [...this.tableNames].join("\n");
     if (this.database && !this.database.dead && this.database.names !== names) {
-      this.database.destroy("its files changed"); // its allowed paths are locked when it starts
+      this.database.destroy("its files changed"); // its allowed paths are fixed when it starts
     }
     if (!this.database || this.database.dead) {
       this.database = new Frame(`${this.assets}/frames/duckdb.html`,
         Promise.resolve({ names: names.split("\n") }), () => {});
       this.database.names = names;
       this.#starts(this.database);
-      active.sent.clear(); // a frame made during the call has none of its files: they go to it again
+      active.sent.clear(); // a frame created during the call has none of the call's files, so they are sent again
     }
     const database = this.database;
-    active.used(); // from here on the call has the database: a stop while it starts replaces it
+    active.used(); // from here on the call uses the database frame; a stop while it starts replaces it
     await database.ready.catch((/** @type {Error} */ error) => {
       throw new Error(`The database could not start: ${error.message}`);
     });
@@ -1061,7 +1219,7 @@ export class Sandbox {
     /** @type {Record<string, ArrayBuffer>} */
     const given = {};
     needed.forEach((name, i) => {
-      if (active.sent.has(name)) return; // an earlier query of this call brought it
+      if (active.sent.has(name)) return; // an earlier query of this call already sent it
       active.sent.add(name);
       active.registered.add(name);
       given[name] = bytes[i].slice(0);
@@ -1070,8 +1228,8 @@ export class Sandbox {
     const reply = await database.request({ type: "sql", job: active.job, query, files: given }, Object.values(given))
       .catch((/** @type {Error} */ error) => ({ error: `The database ${error.message}; the next query starts a fresh one.` }));
     if (typeof reply.error === "string") {
-      // The files may not have been registered: a later query of the call sends them again (the frame skips
-      // the ones it has).
+      // The files may not have been registered, so a later query of the call sends them again (the frame skips
+      // the ones it already has).
       for (const name of Object.keys(given)) active.sent.delete(name);
       throw new Error(reply.error);
     }
@@ -1079,20 +1237,20 @@ export class Sandbox {
   }
 
   /**
-   * After a call: the PDF frame rests, or is replaced if a read is still under way (digpdf cannot be
-   * interrupted, and its answer would belong to no one).
+   * After a call, turns off the document frame's heartbeat, or destroys the frame if a read is still in progress
+   * (digpdf cannot be interrupted, and its result would belong to no call).
    * @param {boolean} busy
    */
   #tidyReader(busy) {
     const reader = this.reader;
     if (!reader || reader.dead) return;
     reader.watch(false);
-    if (busy) reader.destroy("a PDF was still being read");
+    if (busy) reader.destroy("a file was still being read");
   }
 
   /**
-   * After a call: the database forgets the call's files and connection, or is replaced if it cannot (a query
-   * still running, objects left behind, no answer).
+   * After a call, asks the database frame to drop the call's files and connection, or destroys the frame if that is
+   * not possible (a query is still running, objects were left behind, or there is no reply in time).
    * @param {number} job
    * @param {boolean} used whether the call ran SQL
    * @param {boolean} busy whether a query was still running

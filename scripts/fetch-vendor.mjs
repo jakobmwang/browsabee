@@ -1,8 +1,9 @@
-// Fetch the browser libraries listed in vendor.json into web/vendor/ and check each file's SHA-256. Node's standard
-// library only. A file reaches its place only after its digest matches; every path stays inside web/vendor/.
+// Fetches the browser libraries listed in vendor.json into web/vendor/ and checks each file's SHA-256. Uses only Node's
+// standard library. A file is written to its path only after its digest matches, and every path must be inside
+// web/vendor/.
 //
-//   node scripts/fetch-vendor.mjs           fetch what is missing or wrong; stop at the first mismatch
-//   node scripts/fetch-vendor.mjs --check   only check what is there
+//   node scripts/fetch-vendor.mjs           fetch missing or changed files; stop at the first mismatch
+//   node scripts/fetch-vendor.mjs --check   only check the existing files
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";

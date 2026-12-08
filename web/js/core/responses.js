@@ -1,15 +1,15 @@
 // @ts-check
 /**
- * OpenAI's Responses API (POST <address>/responses), for a model the person set to it (Advanced › API in the model's
- * form): newer OpenAI models on Chat Completions refuse function tools together with thinking.
- * Every request is built as Chat Completions (core/openai.js); for such a model the request is turned into
- * a Responses one here, and the streamed answer read back into the same events and step (core/openai.js AnswerReader).
- * No DOM and no network.
+ * OpenAI's Responses API (POST <base URL>/responses), for a model the user configured to use it (Advanced › API in the
+ * model's form); newer OpenAI models on Chat Completions reject function tools combined with thinking.
+ * Every request is built as Chat Completions (core/openai.js); for such a model this module converts the request into
+ * a Responses request and parses the streamed response into the same events and step (core/openai.js AnswerReader).
+ * It uses no DOM and no network.
  *
- * The model's thinking goes back to it: nothing is kept at the API (store: false), so the API sends its thinking
- * encrypted with each answer (include: reasoning.encrypted_content), it is kept with the step
- * (AssistantItem.api_items), and sends it back before that step's calls, to the same model only.
- * What the person sees of the thinking is the API's summary of it (reasoning.summary: auto).
+ * The model's thinking is sent back to it. Nothing is stored at the API (store: false), so the API sends its thinking
+ * encrypted with each response (include: reasoning.encrypted_content). It is stored on the step
+ * (AssistantItem.api_items), and later requests send it back before that step's calls, to the same model only.
+ * The user sees only the API's summary of the thinking (reasoning.summary: auto).
  *
  * @typedef {import("./openai.js").ModelEvent} ModelEvent
  * @typedef {import("./openai.js").StepResult} StepResult
@@ -18,10 +18,10 @@
 import { ModelError, apiError } from "./openai.js";
 
 /**
- * A Chat Completions request (core/openai.js buildRequest, with the effort set) as a Responses request. Fields it
- * does not know (the effort's, as the person named it) go as they are; reasoning gets summary: auto added.
- * max_tokens is left out: there the limit counts the model's thinking too, and a limit sized for a short answer
- * (a title) would cut the thinking off before the answer.
+ * Converts a Chat Completions request (core/openai.js buildRequest, with the effort set) into a Responses request.
+ * Fields it does not handle (the effort fields, as the user named them) are passed through unchanged; summary: auto is
+ * added to reasoning. max_tokens is left out because in the Responses API the limit includes the model's thinking, and
+ * a limit sized for a short reply (a title) would truncate the thinking before the reply.
  * @param {any} request
  */
 export function toResponses(request) {
@@ -38,7 +38,8 @@ export function toResponses(request) {
       /** @type {any[]} */
       const kept = Array.isArray(message.api_items) ? message.api_items : [];
       const text = textOf(message.content);
-      // its thinking, before what came of it (never alone: the API refuses thinking without what followed it)
+      // its reasoning items, before the output that followed them (never alone, because the API rejects reasoning
+      // items without the output that followed them)
       if (text || message.tool_calls?.length) input.push(...kept.filter((item) => item?.type === "reasoning"));
       if (text) input.push({ role: "assistant", content: text });
       for (const call of message.tool_calls ?? []) {
@@ -54,7 +55,7 @@ export function toResponses(request) {
     model,
     ...(instructions.length ? { instructions: instructions.join("\n\n") } : {}),
     input,
-    // strict: false, as on Chat Completions (the Responses API makes functions strict unless told)
+    // strict: false, as on Chat Completions (the Responses API makes functions strict by default)
     ...(tools.length ? { tools: tools.map((/** @type {any} */ tool) => ({ type: "function", name: tool.function.name,
       description: tool.function.description, parameters: tool.function.parameters, strict: false })) } : {}),
     reasoning: { ...(reasoning ?? {}), summary: "auto" },
@@ -80,16 +81,16 @@ function userContent(content) {
     : { type: "input_text", text: String(part?.text ?? "") });
 }
 
-/** Reads one streamed Responses answer: the same events and step as core/openai.js AnswerReader. */
+/** Parses one streamed response from the Responses API into the same events and step as core/openai.js AnswerReader. */
 export class ResponsesReader {
   /** @type {StepResult} */
   result = { text: "", thinking: "", tool_calls: [], finish: null, usage: null, done: false, api_items: [] };
-  /** the calls by the API's item id: the arguments arrive by it @type {Map<string, RawToolCall>} */
+  /** the calls by the API's item id, which the argument deltas reference @type {Map<string, RawToolCall>} */
   #calls = new Map();
   #callPrefix;
   #refused = false;
 
-  /** @param {string} callPrefix makes up ids for calls the API sends without one */
+  /** @param {string} callPrefix prefix for generated ids of calls the API sends without an id */
   constructor(callPrefix) {
     this.#callPrefix = callPrefix;
   }
@@ -106,7 +107,7 @@ export class ResponsesReader {
     } catch {
       throw new ModelError("bad_response", "The model sent something that is not JSON.", true, data);
     }
-    if (!piece || typeof piece !== "object") throw new ModelError("bad_response", "The model sent an empty piece.", true, data);
+    if (!piece || typeof piece !== "object") throw new ModelError("bad_response", "The model sent an empty chunk.", true, data);
     /** @type {ModelEvent[]} */
     const events = [];
     const thinking = (/** @type {string} */ text) => {
@@ -139,7 +140,7 @@ export class ResponsesReader {
         break;
       case "response.function_call_arguments.delta": {
         const call = this.#calls.get(String(piece.item_id));
-        if (!call) throw new ModelError("bad_response", "The model sent arguments for a call it did not begin.", true);
+        if (!call) throw new ModelError("bad_response", "The model sent arguments for an unknown tool call.", true);
         if (typeof piece.delta === "string" && piece.delta) {
           call.arguments += piece.delta;
           events.push({ type: "tool_call_delta", call_id: call.id, text: piece.delta });
@@ -150,7 +151,7 @@ export class ResponsesReader {
         const item = piece.item;
         if (item?.type === "function_call") {
           const call = this.#calls.get(String(item.id)) ?? this.#call(item, events);
-          // the whole arguments, if the pieces did not bring them all
+          // the complete arguments, if the deltas did not include all of them
           if (typeof item.arguments === "string" && item.arguments.length > call.arguments.length && item.arguments.startsWith(call.arguments)) {
             const more = item.arguments.slice(call.arguments.length);
             call.arguments = item.arguments;
@@ -158,7 +159,7 @@ export class ResponsesReader {
           }
           this.result.api_items?.push({ type: "function_call", id: item.id, call_id: call.id });
         } else if (item?.type === "reasoning" && typeof item.encrypted_content === "string") {
-          // kept to go back to the model (only with its encrypted content: nothing is stored at the API)
+          // stored to be sent back to the model (only with its encrypted content, since nothing is stored at the API)
           this.result.api_items?.push({ type: "reasoning", id: item.id, summary: item.summary ?? [],
             encrypted_content: item.encrypted_content });
         }
@@ -180,12 +181,12 @@ export class ResponsesReader {
         this.result.done = true;
         break;
       }
-      default: // the rest (created, in progress, parts begun and done) says nothing new
+      default: // other events (created, in progress, parts added and done) carry no new information
     }
     return events;
   }
 
-  /** A call the API began. @param {any} item @param {ModelEvent[]} events */
+  /** Registers a call the API started. @param {any} item @param {ModelEvent[]} events */
   #call(item, events) {
     const name = item.name;
     if (typeof name !== "string" || !name) throw new ModelError("bad_response", "The model began a tool call without a name.", true);

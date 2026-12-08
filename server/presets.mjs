@@ -1,19 +1,20 @@
-// The models an installation offers everyone (models.json beside server/, optional, set up by whoever runs it): where
-// each is, what it can do, and, for a model everyone may use without a key of their own, its key. The key stays on
-// the server: the page names the model by its id (X-Model-Preset), and the model relay puts the key on the call.
-// Every other model, and every key a person has, lives in their own browser. Read on each request: a change needs
-// no restart.
+// The models an installation offers to all users (the optional models.json next to server/, set up by the operator):
+// each model's URL, its capabilities, and, for a model all users may use without their own key, its key. The key stays
+// on the server. The page references the model by its id (X-Model-Preset), and the model relay adds the key to the
+// request. Every other model, and every key a user has, is stored in their own browser. The file is read on each
+// request, so a change needs no restart.
 //
 //   [{"id": "shared", "name": "Shared model", "url": "https://models.example.org/v1", "model": "model-name",
 //     "key": "...", "default": true,
 //     "effort": {"field": "reasoning_effort", "values": ["low", "medium", "high"], "default": "medium"}}]
 //
-// effort (optional): how the model's thinking is set, for the menu beside the model, as a person sets it in a model's
-// form (Advanced): field is the request's field (dots for one inside another: reasoning.effort), values its levels,
-// least thinking first (true, false and numbers are sent as such); default the level it starts at (without it the
-// menu starts at Default: nothing sent). Without effort there is no menu and nothing is sent.
-// api (optional): "responses" sends the model's requests to <url>/responses (OpenAI's Responses API), else
-// <url>/chat/completions.
+// effort (optional): how the model's reasoning effort is set, for the menu next to the model, in the same form as a user
+// sets it in a model's form (Advanced). field is the request field (with dots for a nested field, such as
+// reasoning.effort); values are its levels, lowest effort first (true, false and numbers are sent as such); default is
+// the starting level (without it, the menu starts at Default and nothing is sent). Without effort there is no menu and
+// nothing is sent.
+// api (optional): "responses" sends the model's requests to <url>/responses (OpenAI's Responses API), otherwise they
+// go to <url>/chat/completions.
 
 import { readFileSync } from "node:fs";
 
@@ -25,7 +26,7 @@ export function presets() {
   try {
     list = JSON.parse(readFileSync(new URL("../models.json", import.meta.url), "utf8"));
   } catch {
-    return []; // none: people connect models themselves
+    return []; // no file: users connect models themselves
   }
   if (!Array.isArray(list)) return [];
   return list.filter((m) => m && typeof m.url === "string" && /^https?:\/\//.test(m.url)).slice(0, 50).map((m, i) => ({
@@ -43,12 +44,12 @@ export function presets() {
   }));
 }
 
-/** What the page may see of them: everything but the keys (shared: the server has the key). */
+/** The presets as the page may see them: everything except the keys (shared: true when the server has the key). */
 export function publicPresets() {
   return presets().map(({ key, ...rest }) => ({ ...rest, shared: Boolean(key) }));
 }
 
-/** A model's effort as models.json gives it, if it is one the page can use. @param {any} effort */
+/** A model's effort setting from models.json, or null if the page cannot use it. @param {any} effort */
 function effortOf(effort) {
   if (!effort || typeof effort.field !== "string" || !/^[A-Za-z_][\w-]*(\.[A-Za-z_][\w-]*)*$/.test(effort.field)) return null;
   const values = Array.isArray(effort.values) ? [...new Set(effort.values.filter((v) => ["string", "number", "boolean"].includes(typeof v))

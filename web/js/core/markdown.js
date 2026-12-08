@@ -1,17 +1,22 @@
 // @ts-check
 /**
- * A Markdown parser for model output. It returns a tree of plain objects and never produces HTML, so nothing the
- * model writes can become markup: raw HTML stays text. It covers what models write: paragraphs, ATX and setext
- * headings, fenced code, block quotes, nested lists, GitHub tables, thematic breaks, code spans, emphasis, strong,
- * strikethrough, links, autolinks and hard breaks. It is fast enough to re-parse a reply on every animation frame
- * while it streams, and an unfinished reply (an open fence, a dangling `**`) parses to something sensible.
+ * A Markdown parser for model output. It returns a tree of plain objects and never produces HTML, so no model output
+ * can become markup; raw HTML stays text. It covers the syntax models use: paragraphs, ATX and setext headings, fenced
+ * code, block quotes, nested lists, GitHub tables, thematic breaks, code spans, emphasis, strong, strikethrough,
+ * links, autolinks and hard breaks. It is fast enough to re-parse a reply on every animation frame while the reply
+ * streams, and an unfinished reply (an open fence, a dangling `**`) parses to a sensible tree.
  *
- * Links keep only web and mailto addresses; any other link shows its text alone. Images are kept as nodes
- * so the view can show them as links: remote images never load by themselves.
+ * Links keep only http(s) and mailto URLs, and locations in a session's files (a path, or session-file:path; see
+ * citeTarget; a file name may contain unencoded spaces, see spacedTail); any other link is rendered as its text only.
+ * Images are kept as nodes so the view can render them as links; remote images are never loaded automatically.
  *
+ * @typedef {{path: string, page?: number, sheet?: string, line?: number, endLine?: number, q?: string}} CiteTarget   a
+ *   location in a session file: a page, slide or sheet of a document (a sheet given by number is stored as page), one
+ *   or more lines of a text file, and a passage to find
  * @typedef {{type: "text", text: string} | {type: "code", text: string} | {type: "break"}
  *   | {type: "emphasis" | "strong" | "delete", children: Inline[]}
- *   | {type: "link", href: string, children: Inline[]} | {type: "image", src: string, alt: string}} Inline
+ *   | {type: "link", href: string, children: Inline[]} | ({type: "cite", children: Inline[]} & CiteTarget)
+ *   | {type: "image", src: string, alt: string}} Inline
  * @typedef {"left" | "center" | "right" | null} Align
  * @typedef {{type: "paragraph", children: Inline[]} | {type: "heading", level: number, children: Inline[]}
  *   | {type: "code_block", lang: string, text: string} | {type: "blockquote", children: Block[]}
@@ -28,6 +33,74 @@ const QUOTE = /^ {0,3}> ?/;
 const ITEM = /^( {0,3})([-+*]|(\d{1,9})[.)])(?:([ \t]+)(.*))?$/;
 const TABLE_DELIMITER = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
 const MAX_DEPTH = 32; // deeper nesting is shown as text instead of recursing further
+const CITE = /^session-file:/i;
+const MAX_CITE_QUOTE = 300; // maximum length in characters of a passage to find or of a sheet name
+/** A URL scheme as a browser parses one: after leading spaces and control characters, with tabs and line breaks removed. */
+const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+/** @param {string} text */
+const schemed = (text) => SCHEME.test(text.replace(/^[\u0000-\u0020]+/, "").replace(/[\t\n\r]/g, ""));
+
+/**
+ * The location in a session file that a link names, or null if the link is not a valid file link. The link is a path
+ * (file.pdf, /file.pdf or ./file.pdf; one leading / or ./ is removed) or session-file:path. Invalid: any other scheme
+ * (javascript:, data:, file: and so on, also with the colon percent-encoded), //host, an empty path, a path with an
+ * empty, "." or ".." segment, a backslash or a control character. The fragment after # holds parameters joined by &.
+ * page=N, slide=N or sheet=N (N from 1, a page, slide or sheet by its number) or sheet=name (an Excel sheet by its
+ * name), at most one of these. LN or LN-LM (one line or a range of lines, M not less than N). q=… (a passage to find,
+ * decoded once, at most 300 characters). Each parameter may appear at most once.
+ * @param {string} href @returns {CiteTarget | null}
+ */
+export function citeTarget(href) {
+  const legacy = CITE.test(href);
+  const rest = legacy ? href.slice("session-file:".length) : href;
+  if (!legacy && (schemed(rest) || rest.startsWith("//"))) return null;
+  const hash = rest.indexOf("#");
+  const raw = decodedOnce(hash < 0 ? rest : rest.slice(0, hash));
+  if (!raw || schemed(raw) || /[\\\u0000-\u001f\u007f]/.test(raw) || raw !== raw.trim()) return null;
+  const path = raw.replace(/^\.?\//, "");
+  if (path.split("/").some((step) => step === "" || step === "." || step === "..")) return null;
+  /** @type {CiteTarget} */
+  const target = { path };
+  if (hash < 0 || hash === rest.length - 1) return target;
+  /** keys seen so far (an empty q included); a repeated key makes the link invalid; page, slide and sheet are one key */
+  const seen = new Set();
+  for (const part of rest.slice(hash + 1).split("&")) {
+    const lines = /^L([1-9]\d{0,6})(?:-L([1-9]\d{0,6}))?$/.exec(part);
+    const equals = part.indexOf("=");
+    if (!lines && equals < 0) return null;
+    const [key, value] = lines ? ["L", ""] : [part.slice(0, equals), part.slice(equals + 1)];
+    const group = key === "slide" || key === "sheet" ? "page" : key;
+    if (seen.has(group)) return null;
+    seen.add(group);
+    if (lines) {
+      target.line = Number(lines[1]);
+      target.endLine = Number(lines[2] ?? lines[1]);
+      if (target.endLine < target.line) return null;
+    } else if (group === "page" && /^[1-9]\d{0,6}$/.test(value)) {
+      target.page = Number(value);
+    } else if (key === "sheet") {
+      const name = decodedOnce(value);
+      if (!name?.trim() || name.length > MAX_CITE_QUOTE || /[\u0000-\u001f\u007f]/.test(name)) return null;
+      target.sheet = name;
+    } else if (key === "q") {
+      const q = decodedOnce(value);
+      if (q === null || q.length > MAX_CITE_QUOTE) return null;
+      if (q.trim()) target.q = q;
+    } else {
+      return null;
+    }
+  }
+  return target;
+}
+
+/** @param {string} value @returns {string | null} decodeURIComponent's result, or null for invalid percent-encoding */
+function decodedOnce(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
 
 /**
  * @param {string} source
@@ -38,7 +111,7 @@ export function parseMarkdown(source) {
   return parseBlocks(lines, 0);
 }
 
-/** @param {string} line Leading tabs become spaces (tab stops of 4), so indentation can be counted. */
+/** @param {string} line Converts leading tabs to spaces (tab stops of 4) so that indentation can be counted. */
 function expandIndent(line) {
   if (!/^ *\t/.test(line)) return line;
   let width = 0;
@@ -63,7 +136,8 @@ function listItem(line) {
   if (!gap && rest) return null;
   const ordered = number !== undefined;
   const blankStart = rest.trim() === "";
-  // more than four spaces after the marker: the content starts one space in (CommonMark), the rest is kept
+  // with more than four spaces after the marker, the content starts one space after the marker (CommonMark) and the
+  // remaining spaces are kept as part of the content
   const spaces = blankStart || gap.length > 4 ? 1 : gap.length;
   const content = gap.length > 4 && !blankStart ? " ".repeat(gap.length - 1) + rest : rest;
   return { ordered, start: ordered ? Number(number) : 1, indent: lead.length, contentIndent: lead.length + marker.length + spaces, content };
@@ -89,7 +163,7 @@ function isTableStart(header, delimiter) {
 }
 
 /**
- * Split a table row on its unescaped pipes. A pipe inside a cell must be escaped as \|, even in code.
+ * Splits a table row at its unescaped pipes. A pipe inside a cell must be escaped as \|, even in code.
  * @param {string} line
  */
 function splitRow(line) {
@@ -144,7 +218,7 @@ function parseBlocks(lines, depth) {
         body.push(inner.slice(Math.min(lead.length, indentOf(inner))));
         i++;
       }
-      i++; // the closing fence, or past the end when the reply is still streaming
+      i++; // skips the closing fence, or moves past the end when the reply is still streaming
       blocks.push({ type: "code_block", lang: info.trim().split(/\s+/)[0] ?? "", text: body.join("\n") });
       continue;
     }
@@ -192,7 +266,7 @@ function parseBlocks(lines, depth) {
       continue;
     }
 
-    // A paragraph: runs until a blank line or a block that may interrupt it. A setext underline makes it a heading.
+    // A paragraph runs until a blank line or a block that can interrupt it. A setext underline turns it into a heading.
     const text = [line.trim()];
     i++;
     let level = 0;
@@ -272,7 +346,7 @@ function parseList(lines, i, first, depth) {
 }
 
 /**
- * Whether a blank line separates two blocks of an item (outside fenced code): that makes the list loose.
+ * Whether a blank line outside fenced code separates two blocks of an item, which makes the list loose.
  * @param {string[]} body
  */
 function hasInnerGap(body) {
@@ -319,6 +393,22 @@ const ESCAPABLE = /[!-/:-@[-`{-~]/;
 const AUTOLINK = /^<((?:https?:\/\/|mailto:)[^\s<>]*)>/i;
 const BARE_URL = /^https?:\/\/[^\s<>]+/i;
 const LINK_TAIL = /^\(\s*(<[^<>\n]*>|[^\s()<>]*(?:\([^\s()<>]*\)[^\s()<>]*)*)(?:\s+("[^"]*"|'[^']*'|\([^()]*\)))?\s*\)/;
+/** A link target on one line with unencoded spaces, up to its closing ")" (one level of nested parentheses allowed). */
+const SPACED_TAIL = /^\(([^\u0000-\u001f\u007f()<>]*(?:\([^\u0000-\u001f\u007f()<>]*\)[^\u0000-\u001f\u007f()<>]*)*)\)/;
+
+/**
+ * A link to a session file whose name contains unencoded spaces, as models write them ([label](my report.pdf#page=2&q=a
+ * quote)). Returns the matched "(…)" text and the target, only if the target contains a space, citeTarget accepts it,
+ * and the file name has an extension (so that "[a](see below)" stays text).
+ * @param {string} rest the text after "]" @returns {[string, string] | null}
+ */
+function spacedTail(rest) {
+  const tail = SPACED_TAIL.exec(rest);
+  const href = tail?.[1].trim() ?? "";
+  if (!tail || !href.includes(" ")) return null;
+  const cite = citeTarget(href);
+  return cite && /\.[\p{L}\p{N}]{1,10}$/u.test(cite.path) ? [tail[0], href] : null;
+}
 
 /**
  * @typedef {{node: Inline, prev: Cell | null, next: Cell | null}} Cell
@@ -410,7 +500,8 @@ export function parseInline(text) {
     if (c === "]") {
       flush();
       const opener = brackets.pop();
-      const tail = opener?.active ? LINK_TAIL.exec(text.slice(i + 1)) : null;
+      const rest = text.slice(i + 1);
+      const tail = opener?.active ? (LINK_TAIL.exec(rest) ?? (opener.image ? null : spacedTail(rest))) : null;
       if (!opener || !tail) {
         plain += "]";
         i++;
@@ -420,13 +511,14 @@ export function parseInline(text) {
       const children = list.takeAfter(opener.cell);
       const href = tail[1].replace(/^<|>$/g, "");
       const safe = SAFE_SCHEMES.test(href);
+      const cite = opener.image ? null : citeTarget(href);
       if (opener.image) {
         opener.cell.node = { type: "image", src: safe ? href : "", alt: textOf(children) };
-      } else if (safe) {
-        opener.cell.node = { type: "link", href, children: unlink(children) };
+      } else if (safe || cite) {
+        opener.cell.node = cite ? { type: "cite", ...cite, children: unlink(children) } : { type: "link", href, children: unlink(children) };
         for (const earlier of brackets) if (!earlier.image) earlier.active = false; // no links inside links
       } else {
-        list.replace(opener.cell, children); // an unsafe link shows its text only
+        list.replace(opener.cell, children); // an unsafe link is replaced by its text
       }
       i += 1 + tail[0].length;
       continue;
@@ -482,7 +574,7 @@ function findClosingBackticks(text, from, length) {
   return -1;
 }
 
-/** @param {string} url Trailing punctuation and an unmatched closing parenthesis belong to the sentence. */
+/** @param {string} url Removes trailing punctuation and unmatched closing parentheses, which belong to the sentence. */
 function trimUrl(url) {
   let end = url.length;
   for (;;) {
@@ -513,7 +605,8 @@ function flanking(before, after) {
 }
 
 /**
- * Match emphasis openers and closers above `bottom`, turning what lies between into emphasis, strong or delete.
+ * Matches emphasis openers and closers above index `bottom` and wraps the nodes between each pair in an emphasis,
+ * strong or delete node.
  * @param {Delimiter[]} delimiters
  * @param {number} bottom
  */
@@ -548,7 +641,7 @@ function processEmphasis(delimiters, bottom) {
     closer.count -= use;
     setRun(opener);
     setRun(closer);
-    delimiters.splice(j + 1, k - j - 1); // delimiters inside the new node are done
+    delimiters.splice(j + 1, k - j - 1); // removes the delimiters inside the new node from the stack
     k = j + 1;
     if (opener.count === 0) {
       Cells.remove(opener.cell);
@@ -564,7 +657,8 @@ function processEmphasis(delimiters, bottom) {
 }
 
 /**
- * CommonMark's "multiple of 3" rule: `*foo**bar*` does not pair a single and a double run that could both open/close.
+ * CommonMark's "multiple of 3" rule. It keeps `*foo**bar*` from pairing a single and a double run that can both open
+ * and close.
  * @param {Delimiter} opener
  * @param {Delimiter} closer
  */
@@ -586,13 +680,13 @@ function textOf(nodes) {
 }
 
 /**
- * Links inside a link's text keep their text only.
+ * Replaces links inside a link's text with their text.
  * @param {Inline[]} nodes
  * @returns {Inline[]}
  */
 function unlink(nodes) {
   return nodes.flatMap((node) =>
-    node.type === "link" ? unlink(node.children) : "children" in node ? [{ ...node, children: unlink(node.children) }] : [node],
+    node.type === "link" || node.type === "cite" ? unlink(node.children) : "children" in node ? [{ ...node, children: unlink(node.children) }] : [node],
   );
 }
 
@@ -624,7 +718,7 @@ class Cells {
   }
 
   /**
-   * Put `nodes` where `cell` is (cell must be the last one).
+   * Replaces `cell` with `nodes` (cell must be the last cell in the list).
    * @param {Cell} cell
    * @param {Inline[]} nodes
    */
@@ -673,7 +767,7 @@ class Cells {
 }
 
 /**
- * Drop empty text and merge neighbouring text nodes.
+ * Drops empty text nodes and merges adjacent text nodes.
  * @param {Inline[]} nodes
  * @returns {Inline[]}
  */

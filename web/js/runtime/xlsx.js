@@ -1,8 +1,8 @@
 // @ts-check
 /**
- * The sheet names of an Excel file (.xlsx), read from its workbook.xml without a library: an .xlsx is a ZIP, and
- * the browser inflates its parts (DecompressionStream). The model is told the names with the file list, since
- * read_xlsx reads the first sheet unless it names another.
+ * The sheet names of an Excel file (.xlsx), read from its workbook.xml without a library. An .xlsx file is a ZIP
+ * archive, and the browser inflates its parts (DecompressionStream). The model receives the names with the file list,
+ * because read_xlsx reads the first sheet unless the call names another.
  */
 
 /** @param {ArrayBuffer} buffer @returns {Promise<string[]>} the names in the workbook's order ([] if not readable) */
@@ -10,7 +10,7 @@ export async function sheetNames(buffer) {
   try {
     const view = new DataView(buffer);
     const bytes = new Uint8Array(buffer);
-    // The end of the central directory: its signature, within the last 64 KiB (a comment may follow it).
+    // Find the end-of-central-directory signature within the last 64 KiB (a comment may follow the record).
     let end = -1;
     for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65_557); i--) {
       if (view.getUint32(i, true) === 0x06054b50) {
@@ -38,7 +38,7 @@ export async function sheetNames(buffer) {
       }
       at += 46 + nameLength + extra + comment;
     }
-  } catch { /* not a workbook we can read: no names */ }
+  } catch { /* not a readable workbook; no names */ }
   return [];
 }
 

@@ -1,14 +1,15 @@
 // @ts-check
 /**
- * What a fetch_url call leaves in the session: a small, versioned JSON object, like run_js's and render_html's.
+ * The result a fetch_url call stores in the session: a small, versioned JSON object, like the results of run_js and
+ * render_html.
  *   {"fetch_url": 1, "status": "ok", "url": "...", "http_status": 200, "type": "text/html", "title": "...",
  *    "text": "...", "chars": 12345, "truncated": false, "hidden": 2, "styles": ["https://.../site.css"],
  *    "styles_missed": ["https://.../print.css"]}
- * "redirect" carries the "location" another site sent the request on to (not followed: the model may ask for
- * it); "error" carries the reason. The text is cut to fit the limit on a tool result, and "chars" says how long it
- * was. "hidden" counts the texts a person would not see, taken out; "styles" names the stylesheets the page
- * brought along (fetched too, so its hidden text could be seen as hidden), and "styles_missed" those that could
- * not be had: text they would hide may be in "text".
+ * "redirect" carries the "location" to which another site redirected the request (not followed; the model may request
+ * it); "error" carries the reason. The text is truncated to fit the limit on a tool result, and "chars" gives its
+ * original length. "hidden" counts the removed texts that a user would not see; "styles" lists the stylesheets the page
+ * links (fetched too, so that the text they hide is detected as hidden), and "styles_missed" those that could not be
+ * fetched, so text they would hide may be in "text".
  */
 
 export const RESULT_VERSION = 1;
@@ -18,13 +19,14 @@ export const RESULT_VERSION = 1;
  *            title?: string, text?: string, chars?: number, truncated?: boolean, hidden?: number,
  *            location?: string, error?: string, styles?: string[], styles_missed?: string[], scripts_ran?: boolean,
  *            from?: number, next?: number, find?: string, matches?: number, note?: string, part?: string}} FetchResult
- *   scripts_ran (at Unlimited): whether the page's scripts ran before it was read; from, next: where the text given
- *   starts, and where to read on (read_url); find, matches: the words looked for, and how many passages hold them
+ *   scripts_ran (with Page scripts on): whether the page's scripts ran before it was read; from, next: the offset where
+ *   the returned text starts and the offset to continue reading from (read_url); find, matches: the search words and the
+ *   number of passages that contain them
  */
 
 /**
- * The result as stored, within `limit` characters: the text is cut first (at a whole character), and a result
- * that still does not fit becomes an error.
+ * The result in stored form, within `limit` characters. The text is truncated first (at a character boundary), and a
+ * result that still does not fit becomes an error.
  * @param {FetchResult} result
  * @param {number} [limit]
  * @param {string} [tool] the tool whose result it is (its name is the result's first key)
@@ -32,15 +34,18 @@ export const RESULT_VERSION = 1;
  */
 export function fetchResultText(result, limit = Infinity, tool = "fetch_url") {
   const full = (result.text ?? "").toWellFormed();
-  // chars: the whole text's length, which the page reader may know beyond what it handed over.
-  const total = Math.max(result.chars ?? 0, full.length);
+  // chars: the length of the whole text, which the page reader may report beyond the part it returned (the passages
+  // find returns contain their own markers, so their length is not the text's length)
+  const total = result.chars ?? full.length;
   const shaped = (/** @type {string} */ text) => JSON.stringify({ [tool]: RESULT_VERSION, ...result,
     ...(result.title === undefined ? {} : { title: result.title.toWellFormed() }),
-    // truncated: the text was cut to fit here (paging with from and next, and find's passages, are no cut)
-    ...(result.text === undefined ? {} : { text, chars: total, truncated: text.length < full.length }) });
+    // truncated: the text was truncated, here or earlier, to fit (paging with from and next, and find's passages, do
+    // not count as truncation)
+    ...(result.text === undefined ? {} : { text, chars: total, truncated: text.length < full.length || result.truncated === true }) });
   let content = shaped(full);
   if (content.length > limit && full) {
-    // Escapes make the stored text longer than the text: keep the share that fits, and less again if it did not.
+    // JSON escapes make the stored text longer than the text. Keep the proportion that fits, and reduce it again if the
+    // result still does not fit.
     const room = limit - shaped("").length;
     let keep = Math.floor(full.length * Math.max(0, room) / (content.length - shaped("").length));
     for (;;) {
@@ -50,10 +55,10 @@ export function fetchResultText(result, limit = Infinity, tool = "fetch_url") {
     }
   }
   if (content.length > limit) {
-    return { content: JSON.stringify({ [tool]: RESULT_VERSION, status: "error", error: "The result was too large to keep." }),
+    return { content: JSON.stringify({ [tool]: RESULT_VERSION, status: "error", error: "The result exceeded the output limit." }),
       is_error: true };
   }
-  // a site that answered with an error (403, 404, 500) is a failed read too, with what it said
+  // a site's error response (403, 404, 500) is also a failed read, and the result includes the response text
   return { content, is_error: result.status === "error" || (result.http_status ?? 0) >= 400 };
 }
 
@@ -80,7 +85,7 @@ export function parseFetch(content) {
 }
 
 /**
- * The host of a web address, for a label ("example.org"), or the address itself if it is not one.
+ * The host of a URL, for a label ("example.org"), or the input itself if it is not a valid URL.
  * @param {string} url
  */
 export function hostOf(url) {
@@ -92,14 +97,14 @@ export function hostOf(url) {
 }
 
 /**
- * A site's HTML with its own address as its base (unless it names one), so its relative addresses lead to its site,
- * and without a policy of its own in a meta element (the frame's policy is the one that holds; the page's own would
- * only refuse the blob: addresses its scripts and styles are loaded as).
+ * A site's HTML with its own URL as its base (unless it specifies one), so its relative URLs resolve to its site, and
+ * without its own CSP meta element (the frame's CSP is the one that applies; the page's own would only block the blob:
+ * URLs its scripts and styles are loaded from).
  * @param {string} html @param {string} url
  */
 export function withBase(html, url) {
   const page = html.replace(/<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy["']?[^>]*>/gi, "");
-  // a base the page names itself (often a relative one, as "/"): made whole, against the page's address
+  // a base the page specifies itself (often a relative one, such as "/") is made absolute against the page's URL
   const own = /(<base\b[^>]*\bhref\s*=\s*)("[^"]*"|'[^']*'|[^\s>]+)/i.exec(page);
   if (own) {
     let whole;

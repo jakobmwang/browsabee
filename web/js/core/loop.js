@@ -1,19 +1,20 @@
 // @ts-check
 /**
- * The agent loop: one turn of a session, in the browser. The model writes a step; if it calls tools, they run here,
- * their results go back to it, and it writes the next step; until it answers without tools, Stop, a failure, or
- * MAX_STEPS. No DOM and no network: the caller passes the model step, the tools and listeners, and saves the turn.
+ * The agent loop: one turn of a session, run in the browser. The model produces a step; if the step calls tools, they
+ * run here, their results are sent back to the model, and it produces the next step. This repeats until the model
+ * replies without tool calls, the user presses Stop, a failure occurs, or MAX_STEPS is reached. It uses no DOM and no
+ * network; the caller passes the model step function, the tools and listeners, and saves the turn.
  *
- * Every call is checked against the tools this session offers before it runs (core/tools.js); one that does not fit
- * never runs, and the model gets the reason as its result, to fix its call. Calls run one after another (they share
- * the locked frames, and a later call may build on what an earlier one printed).
+ * Every call is checked against the tools this session offers before it runs (core/tools.js). A call that does not
+ * match never runs, and the model receives the reason as its result so that it can correct the call. Calls run
+ * sequentially (they share the locked frames, and a later call may depend on the output of an earlier one).
  *
- * Stop ends the step being written (what it wrote so far is kept, marked cancelled) or the tool running (its
- * result is not kept; calls without a result are what Continue runs).
+ * Stop ends the step in progress (its output so far is kept, marked cancelled) or the running tool (its result is not
+ * kept; Continue runs the calls without a result).
  *
- * Tools run only for a step that ended to call them (or simply ended): a step cut off at the model's output limit,
- * or stopped by its service, may hold a call that is not what the model meant, so none of its calls run, and the
- * turn ends saying why.
+ * Tools run only for a step that finished to call tools or finished normally. A step truncated at the model's output
+ * limit, or stopped by the model's service, may contain a call the model did not intend, so none of its calls run,
+ * and the turn ends with the reason.
  *
  * @typedef {import("./protocol.js").Item} Item
  * @typedef {import("./protocol.js").AssistantItem} AssistantItem
@@ -33,7 +34,7 @@
  */
 import { checkCall } from "./tools.js";
 
-export const MAX_STEPS = 60; // model steps in one turn before the loop hands back (Continue goes on): building and testing takes many
+export const MAX_STEPS = 60; // model steps in one turn before the loop stops (Continue resumes); building and testing takes many
 const CUT_OFF = Object.freeze({ code: "max_tokens", message: "The model reached the most it may write in one answer.",
   retryable: true });
 const REFUSED = Object.freeze({ code: "refusal", message: "The model's service stopped the answer.", retryable: false });
@@ -45,9 +46,9 @@ const REFUSED = Object.freeze({ code: "refusal", message: "The model's service s
  *          onFailure?: (error: {code: string, message: string, retryable: boolean, answer?: string}) => void,
  *          prepare?: (items: Item[], signal: AbortSignal | undefined) => Promise<Item | null | (Item | null)[]>,
  *          onItem?: (item: Item) => void, onUsage?: (usage: {input_tokens: number, output_tokens: number}) => void}} options
- *   history: the saved items before this turn; start: what begins it (the person's message, or the results of
- *   calls Continue ran); offered, modelId: the tools offered and the model, asked at each step (they may change); prepare: runs before each step, and may add an item to the turn (a compaction), which
- *   onItem is told of
+ *   history: the saved items before this turn; start: the items that begin it (the user's message, or the results of
+ *   calls Continue ran); offered, modelId: return the offered tools and the model, called at each step (they may
+ *   change); prepare: runs before each step and may add items to the turn (a compaction), each passed to onItem
  * @returns {Promise<TurnResult>}
  */
 export async function runTurn({ history, start, step, tools, offered, modelId, newId, signal, onEvent = () => {},
@@ -59,7 +60,7 @@ export async function runTurn({ history, start, step, tools, offered, modelId, n
   for (let count = 1; ; count++) {
     if (prepare) {
       try {
-        // a compaction, and what the agent is told before the step (runtime/state.js)
+        // a compaction, and the [Environment] notes sent to the model before the step (runtime/state.js)
         for (const added of [await prepare([...history, ...items], signal)].flat()) {
           if (!added) continue;
           items.push(added);
@@ -76,7 +77,8 @@ export async function runTurn({ history, start, step, tools, offered, modelId, n
     const model = modelId();
     const offer = offered();
     const partial = { text: "", thinking: "" };
-    // when the step began, and how long until the model's first word, thought or call and until its end (ms)
+    // when the step began, and the time until the model's first text, thinking or call event and until the step's end
+    // (ms)
     const at = Date.now();
     let first = 0;
     const timing = () => ({ at, ...(first ? { first_ms: first - at } : {}), ms: Date.now() - at });
@@ -99,7 +101,7 @@ export async function runTurn({ history, start, step, tools, offered, modelId, n
         return { status: "stopped", items, usage, error: null };
       }
       const failure = describe(error);
-      // What the model wrote before the failure stays, marked as cut off.
+      // The model's output before the failure is kept, marked cancelled.
       if (partial.text || partial.thinking) {
         /** @type {AssistantItem} */
         const cut = { id: newId(), type: "assistant", model_id: model, text: partial.text, thinking: partial.thinking,
@@ -140,7 +142,7 @@ export async function runTurn({ history, start, step, tools, offered, modelId, n
     items.push(...refused);
     if (!reply.tool_calls.length) return { status: "done", items, usage, error: null };
     try {
-      await runTools(tools, calls, signal, onTool, newId, items); // each result joins the turn as it finishes
+      await runTools(tools, calls, signal, onTool, newId, items); // adds each result to items when it finishes
     } catch (error) {
       if (!signal?.aborted) throw error;
       return { status: "stopped", items, usage, error: null };
@@ -150,8 +152,8 @@ export async function runTurn({ history, start, step, tools, offered, modelId, n
 }
 
 /**
- * Run tool calls one after another, saying when each starts and ends, and adding each result to `into` as it
- * finishes. Stop (the signal) ends the one running and skips the rest; the results that finished are kept.
+ * Runs tool calls sequentially, reports to onTool when each is queued, starts and ends, and adds each result to `into`
+ * when it finishes. Stop (the signal) aborts the running call and skips the rest; finished results are kept.
  * @param {Map<string, ToolRunner>} tools
  * @param {Call[]} calls
  * @param {AbortSignal | undefined} signal
@@ -195,8 +197,8 @@ async function runTool(tools, call, signal, newId) {
 }
 
 /**
- * A failure as the session says it: the model's own errors (core/openai.js) keep their code, and the whole answer of an
- * API that answered with one (answer); anything else is a lost connection.
+ * A failure in the form the session shows it. Errors with a code (ModelError, core/openai.js) keep their code and, for
+ * an API error response, the whole response (answer); any other error is reported as a lost connection.
  * @param {unknown} error
  * @returns {{code: string, message: string, retryable: boolean, answer?: string}}
  */

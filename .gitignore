@@ -1,5 +1,7 @@
 .env
 models.json
+search.json
+search.sqlite*
 web/vendor/
 .env.*
 !.env.example

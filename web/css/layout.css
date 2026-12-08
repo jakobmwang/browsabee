@@ -1,17 +1,17 @@
-/* The page's own layout, on top of the base styles (app.css): the sessions on the left, the session in the middle,
-   the session's files and its app on the right. */
+/* The page's own layout on top of the base styles (app.css). The session list is on the left, the session in the
+   middle, and the session's files and its app on the right. */
 @layer components {
   .ui-model { display: inline-flex; align-items: center; gap: 4px; max-width: 14rem; border: 0; background: none; color: var(--muted);
     font: inherit; font-size: 0.8125rem; padding: 4px 8px; border-radius: var(--radius-s); cursor: pointer; white-space: nowrap; }
   .ui-model > span:first-child { overflow: hidden; text-overflow: ellipsis; }
   .ui-model:hover { background: var(--hover); color: var(--text); }
   .ui-caret { font-size: 0.6875rem; }
-  /* The files and the app beside the conversation: shown when the person (or the agent's work) opens them, as wide as the
-     person drags the grip. Closed, the panel waits out of sight at full size, so an app tested in the background
-     still has a real layout. Below 960px it covers the session (as .viewer does), with a close button. */
+  /* The files and the app beside the conversation. The panel is shown when the user or a tool call opens it, and is as
+     wide as the user drags the grip. When closed, the panel stays hidden at full size, so that an app tested in the
+     background still has a real layout. Below 960px it covers the session (as .viewer does) and has a close button. */
   .ui-side { flex: 0 0 var(--side-width, min(50%, 56rem)); position: relative; }
-  /* Closed, the panel stays in the window, invisible behind the session: a browser stops drawing frames (and running a
-     game's animation) for a frame out of view, and the agent may be testing an app in it. */
+  /* When closed, the panel stays in the viewport, invisible behind the session. A browser stops rendering an iframe
+     outside the viewport (and stops a game's animation in it), and the agent may be testing an app in the panel. */
   .shell:not(.side-open) .ui-side { position: fixed; top: 0; right: 0; width: var(--side-width, 50vw); height: 100dvh;
     opacity: 0; pointer-events: none; z-index: -1; }
   .ui-grip { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 2; }
@@ -22,15 +22,28 @@
   .ui-app-bar .button { white-space: nowrap; flex: none; padding-inline: 0.5rem; }
   .ui-app-bar { gap: var(--space-1); padding-inline: var(--space-3); }
   .ui-shown-name { min-width: 4rem; }
-  .ui-app-bar { flex-wrap: nowrap; overflow: hidden; } /* one line, always the same height: the app never jumps */
+  .ui-app-bar { flex-wrap: nowrap; overflow: hidden; } /* one line with a fixed height, so the app below does not shift */
   .starter-prompt { overflow-wrap: anywhere; }
   .ui-side-head { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-2) var(--space-1) var(--space-4); }
   .ui-side-head h2 { margin: 0; font-size: 0.9375rem; }
   .ui-note { font-size: 0.8125rem; color: var(--muted); }
   .ui-files { list-style: none; margin: 0; padding: 0 var(--space-3) var(--space-2); max-height: 30vh; overflow-y: auto; }
-  .ui-file { display: flex; align-items: center; gap: var(--space-2); padding: 2px var(--space-1); border-radius: var(--radius-s); }
+  /* a file: one line of fixed height, as a session in the session list: its icon, its name (a long stem is cut, the
+     extension stays) and ⋯, whose place is kept while it is hidden, so the name never moves */
+  .ui-file { display: flex; align-items: center; gap: var(--space-1); height: 2rem; padding-left: var(--space-2);
+    border-radius: var(--radius-s); transition: background var(--fast) var(--ease); }
   .ui-file:hover { background: var(--hover); }
-  .ui-file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.875rem; text-decoration: none; color: var(--text); }
+  .ui-file > .icon { flex: none; width: 1rem; height: 1rem; color: var(--muted); }
+  .ui-file-name { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; padding: 0; border: 0; background: none;
+    font: inherit; font-size: 0.875rem; color: var(--text); text-align: left; cursor: pointer; }
+  .ui-file-name:focus-visible, .ui-file-more:focus-visible { outline-offset: -2px; }
+  .ui-file-stem { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ui-file-ext { flex-shrink: 0; white-space: nowrap; }
+  /* ⋯ is shown on hover, with the focus in the row, for the file shown and while its menu is open; always on a touch
+     screen and on a narrow screen (app.css) */
+  .ui-file:hover .ui-file-more, .ui-file:focus-within .ui-file-more, .ui-file.is-shown .ui-file-more,
+  .ui-file-more[aria-expanded="true"] { opacity: 1; }
+  @media (hover: none) { .ui-file-more { opacity: 1; } }
   .toast-action { pointer-events: auto; margin-left: var(--space-1); border: 0; border-radius: 999px; padding: 2px 10px;
     background: color-mix(in srgb, var(--bg) 18%, transparent); color: inherit; font: inherit; font-weight: 600; }
   .toast-action:hover { background: color-mix(in srgb, var(--bg) 30%, transparent); }
@@ -38,34 +51,36 @@
   .ui-site-section { margin: 0 0 var(--space-3); }
   .ui-sites-dialog .ui-site-add { margin-bottom: var(--space-3); }
   .ui-site-section > .ui-presets-label { margin-bottom: var(--space-2); }
-  .ui-editor { flex: 1; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); min-height: 20rem; }
-  .ui-editor-text { flex: 1; min-height: 16rem; width: 100%; box-sizing: border-box; resize: none; padding: var(--space-3);
-    border: 1px solid var(--line-strong); border-radius: var(--radius-s); background: var(--bg); color: var(--text);
-    font: 0.875rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-  .ui-editor-actions { display: flex; align-items: center; gap: var(--space-2); }
-  .ui-editor-actions .ui-note { margin: 0 auto 0 0; }
-  .ui-file-tag { margin-left: var(--space-2); color: var(--muted); font-size: 0.75rem; }
-  .ui-file-size { font-size: 0.75rem; color: var(--muted); }
-  .ui-file .button { padding: 2px 6px; }
   .ui-app-bar { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-4); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); min-height: 2.75rem; }
   .ui-shown-name { flex: 1; min-width: 0; font-size: 0.875rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ui-app { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
   .ui-hint { color: var(--muted); padding: var(--space-4); margin: 0; }
   .ui-frame { flex: 1; min-height: 20rem; }
   .ui-errors { color: var(--danger, #b3261e); border-color: currentColor; }
+  /* The app's errors have their own row under the app bar, so that they never take space from the bar's buttons. */
+  .ui-error-bar { display: flex; border-bottom: 1px solid var(--line); padding: var(--space-1) var(--space-3); }
   .ui-app-bar .button { display: inline-flex; align-items: center; gap: 4px; }
-  .shell.is-dropping .scroll-area { outline: 2px dashed var(--accent); outline-offset: -8px; border-radius: var(--radius-xl); }
-  /* Expand: the app takes the whole window (the session and the session list step aside until "Back to session"). */
+  /* The app bar's icon buttons share one square size; a pressed button (Source, Maximize) stays highlighted. The bar
+     clips overflowing content, so the focus ring is drawn inside the button. */
+  .ui-bar-button {
+    display: grid; place-items: center; width: 2.25rem; height: 2.25rem; flex: none; padding: 0;
+    border: 0; border-radius: var(--radius-s); background: transparent; color: var(--muted); cursor: pointer;
+    transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+  }
+  .ui-bar-button:hover { background: var(--hover); color: var(--text); }
+  .ui-bar-button:active, .ui-bar-button[aria-pressed="true"] { background: var(--active); color: var(--text); }
+  .ui-bar-button:focus-visible { outline-offset: -2px; }
+  /* Maximize: the app fills the whole window (the session and the session list are hidden until Restore). */
   .shell.ui-expanded { grid-template-columns: minmax(0, 1fr); }
   .ui-expanded .rail, .ui-expanded .session-view, .ui-expanded .ui-files-pane { display: none; }
   .ui-expanded .ui-side { flex: 1; border-left: 0; }
-  /* A session whose agent is at work: a dot that breathes before its title. */
+  /* A session whose agent is running: a pulsing dot before its title. */
   .rail-item.is-working .rail-link::before {
     content: ""; display: inline-block; width: 0.5rem; height: 0.5rem; margin-right: 0.5rem; border-radius: 50%;
     background: var(--accent); vertical-align: middle; animation: ui-breathe 1.2s ease-in-out infinite;
   }
   @keyframes ui-breathe { 50% { opacity: 0.25; } }
-  /* Each session has its own app panel; the others keep running out of sight, at full size. */
+  /* Each session has its own app panel; the panels of the other sessions keep running, hidden and at full size. */
   .ui-app { position: relative; }
   .ui-host { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .ui-host.is-away { position: absolute; inset: 0; opacity: 0; pointer-events: none; z-index: -1; }
@@ -75,28 +90,53 @@
   .ui-code { flex: 1; overflow: auto; margin: 0; }
   .ui-theme { margin: var(--space-2) var(--space-3) var(--space-3); }
   .rail-inner .rail-bottom { margin-top: auto; }
-  .shell.is-dropping .ui-side { outline: 2px dashed var(--accent); outline-offset: -8px; }
   .ui-errors:disabled { opacity: 0.5; }
-  .ui-frame.is-testing { pointer-events: none; } /* the agent is testing: a click of the person's would skew it */
-  /* A new run of the app is drawn under the one shown, and takes its place once it has drawn itself. */
-  .ui-host { position: relative; }
-  /* a site's page read by fetch_url at Unlimited: laid out at a laptop's size, unseen and out of reach */
+  .ui-frame.is-testing { pointer-events: none; } /* while the agent tests the app, a click by the user would interfere */
+  /* a site's page that read_url loads with scripts on: laid out at a laptop screen size, invisible and not clickable */
   .ui-render { position: fixed; left: 0; top: 0; width: 1280px; height: 900px; border: 0; opacity: 0; pointer-events: none; z-index: -1; }
-  .ui-frame.is-arriving { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; }
-  /* Counting numbers keep their width, so a card's text does not wobble as it counts. */
+  /* Digits have a fixed width, so that a card's text does not shift while a number counts up. */
   .tool summary { font-variant-numeric: tabular-nums; }
-  /* The file list's rows, and its "no files yet" line, are one height: the app below never moves when a file comes. */
-  .ui-file, .ui-files > .ui-note { min-height: 2rem; display: flex; align-items: center; }
+  /* The file list's rows and its "no files yet" line have the same height, so the app below does not move when a file
+     is added. */
+  .ui-files > .ui-note { min-height: 2rem; display: flex; align-items: center; }
   .ui-files > .ui-files-empty { justify-content: center; margin-top: var(--space-5); }
   .ui-count { display: inline-block; min-width: 3ch; }
   .files-count { display: inline-block; min-width: 1.5ch; }
-  /* Messages written while the agent works wait above the box, each with Send now. */
-  /* a site the agent asks to reach (refused at Limited): above the message box until allowed or ignored */
-  .ui-asks { list-style: none; margin: 0 auto var(--space-2); padding: 0; display: grid; gap: var(--space-1); }
-  .ui-asks[hidden] { display: none; }
+  /* Messages written while the agent runs are queued above the message box, each with Send now. */
+  /* sites the agent was refused: shown above the message box until allowed or ignored; three or more are collapsed
+     behind a toggle. The height is capped, so the message box always stays visible. */
+  .ui-asks { margin: 0 auto var(--space-2); display: grid; gap: var(--space-1); max-height: min(45vh, 360px); overflow-y: auto; }
+  .ui-asks[hidden], .ui-asks-head[hidden], .ui-asks-body[hidden], .ui-asks-foot[hidden] { display: none; }
+  .ui-asks-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-1); }
+  .ui-asks-list:empty { display: none; }
+  .ui-asks-head { display: flex; align-items: center; gap: var(--space-2); }
+  /* the toggle is styled like the summary of a group of agent actions */
+  .ui-asks-toggle, .ui-blocked-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-1); width: fit-content;
+    padding: 0.1875rem var(--space-2); border: 0; border-radius: var(--radius-s); background: transparent; color: var(--muted);
+    font: inherit; font-size: 0.875rem; text-align: left; cursor: pointer; }
+  .ui-asks-toggle:hover, .ui-blocked-toggle:hover { background: var(--hover); }
+  .ui-asks-toggle::after, .ui-blocked-toggle::after { content: "›"; transition: transform var(--fast) var(--ease); }
+  .ui-asks-toggle[aria-expanded="true"]::after, .ui-blocked-toggle[aria-expanded="true"]::after { transform: rotate(90deg); }
+  .ui-asks-body { display: grid; gap: var(--space-1); }
+  .ui-asks-body.is-fold { margin-left: var(--space-2); }
+  .ui-asks-body.is-fold > .ui-asks-list { max-height: min(30vh, 220px); overflow-y: auto; }
+  .ui-asks-source { font-size: 0.75rem; font-weight: 600; color: var(--faint); padding: var(--space-1) 0 0 var(--space-1);
+    overflow-wrap: anywhere; }
+  .ui-asks-foot { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-2); }
+  /* under the app bar: the sites to which requests from the page itself were refused */
+  .ui-blocked { border-bottom: 1px solid var(--line); padding: var(--space-1) var(--space-3); font-size: 0.875rem; }
+  .ui-blocked[hidden], .ui-blocked-list[hidden], .ui-blocked .button[hidden], .ui-blocked-toggle[hidden], .ui-blocked-status[hidden] { display: none; }
+  /* when no site is left to allow, a plain line replaces the toggle */
+  .ui-blocked-status { flex: 1; min-width: 0; padding: 0.1875rem var(--space-2); color: var(--muted); }
+  .ui-blocked-head { display: flex; align-items: center; gap: var(--space-2); }
+  .ui-blocked-list { list-style: none; margin: var(--space-1) 0 0 var(--space-2); padding: 0; display: grid; gap: 2px;
+    max-height: min(30vh, 220px); overflow-y: auto; }
+  .ui-blocked-site { display: flex; align-items: center; gap: var(--space-2); }
+  .ui-blocked-site > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .ui-ask { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
     border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); font-size: 0.875rem; }
   .ui-ask-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .ui-ask-note { display: block; margin-top: 2px; color: var(--muted); font-size: 0.8125rem; line-height: 1.4; }
   .ui-queue { list-style: none; margin: 0 auto var(--space-2); padding: 0; display: grid; gap: var(--space-1); }
   .ui-queue[hidden] { display: none; }
   .ui-queued { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
@@ -107,26 +147,61 @@
   .ui-queued { min-width: 0; overflow: hidden; }
   .ui-queued .rail-toggle { flex: none; width: 2rem; height: 2rem; margin: 0; }
   .ui-queued .button { flex: none; }
-  /* under the last message waiting: how to send now, small, and a button too */
+  /* under the last queued message: a small button that shows how to send it now */
   .ui-side:focus, .ui-files-pane:focus { outline: none; }
-  /* The session's files: a narrow list beside the conversation, apart from the preview. */
+  /* The session's files: a narrow list beside the conversation, separate from the preview. */
   .ui-files-pane { flex: 0 0 15rem; min-width: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line);
     background: var(--surface); }
   .shell:not(.files-open) .ui-files-pane { display: none; }
   .ui-files-pane .ui-files { flex: 1; max-height: none; overflow-y: auto; padding-inline: var(--space-2); }
-  .ui-files-title { margin: 0; font-size: 0.9375rem; flex: 1; display: flex; gap: var(--space-3); align-items: baseline; }
+  .ui-files-title { margin: 0; flex: 1; min-width: 0; font-size: 0.9375rem; font-weight: 600; white-space: nowrap; }
   .ui-files-title .ui-count { font-weight: 400; color: var(--muted); margin-left: 0.3em; min-width: 0; }
-  .ui-files-tab { border: 0; background: none; padding: 0; font: inherit; font-weight: 600; color: var(--muted); cursor: pointer;
-    white-space: nowrap; }
-  .ui-files-tab[aria-selected="true"] { color: var(--text); }
-  .ui-files-tab:hover { color: var(--text); }
-  .ui-files-tab[hidden] { display: none; }
-  /* in the narrow list a file's name has the whole width; its size and buttons go on the line under it */
-  .ui-files-pane .ui-file { display: grid; grid-template-columns: 1fr auto auto; align-items: center; column-gap: var(--space-1); padding: 4px var(--space-1); }
-  .ui-files-pane .ui-file-tmp { grid-template-columns: 1fr repeat(3, auto); } /* Copy to Files as well */
-  .ui-files-pane .ui-file-name { grid-column: 1 / -1; white-space: normal; overflow-wrap: anywhere; }
+  /* the folders at the end of the list: /tmp (the agent's working files), then /trash (deleted files); their files
+     indented and quieter under them */
+  .ui-folder { margin-top: var(--space-1); }
+  .ui-folder-head { display: flex; align-items: center; gap: var(--space-1); }
+  .ui-folder-toggle { display: flex; flex: 1; min-width: 0; align-items: center; gap: var(--space-1); min-height: 2rem; padding: 4px var(--space-1);
+    border: 0; border-radius: var(--radius-s); background: none; font: inherit; font-size: 0.875rem; color: var(--text);
+    text-align: left; cursor: pointer; }
+  .ui-folder-toggle:hover { background: var(--hover); }
+  .ui-folder-toggle:focus-visible { outline-offset: -2px; }
+  .ui-folder-toggle .ui-caret { flex: none; width: 1em; text-align: center; color: var(--muted); }
+  .ui-folder-toggle .ui-count { min-width: 0; }
+  .ui-folder-toggle.is-holding { background: var(--active); } /* closed, and the file shown is in it */
+  .ui-empty-trash { flex: none; padding-inline: var(--space-2); font-size: 0.8125rem; color: var(--muted); }
+  .ui-empty-trash:hover { color: var(--text); }
+  .ui-empty-trash[hidden] { display: none; }
+  .ui-folder-files { list-style: none; margin: 0 0 0 0.75rem; padding: 0 0 0 var(--space-1); border-left: 1px solid var(--line); }
+  .ui-folder-files[hidden] { display: none; }
+  .ui-folder-files .ui-file > .icon { width: 0.875rem; height: 0.875rem; }
+  .ui-folder-files .ui-file-name { font-size: 0.8125rem; color: var(--muted); }
+  .ui-folder-files .ui-file.is-shown .ui-file-name, .ui-folder-files .ui-file-name:hover { color: var(--text); }
+  /* a file's version history, in the pane in place of the file list: entries under their days, newest first */
+  .ui-history-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .ui-history-view[hidden], .ui-side-head[hidden] { display: none; }
+  .ui-history-name { overflow: hidden; text-overflow: ellipsis; }
+  .ui-history { flex: 1; min-height: 0; overflow-y: auto; list-style: none; margin: 0; padding: 0 var(--space-2) var(--space-2); }
+  .ui-history-day { font-size: 0.6875rem; font-weight: 650; text-transform: uppercase; letter-spacing: 0.06em; color: var(--faint);
+    margin: var(--space-3) var(--space-2) var(--space-1); }
+  .ui-history-day:first-child { margin-top: var(--space-1); }
+  .ui-history-item { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: var(--space-1) var(--space-2); border: 0;
+    border-radius: var(--radius-s); background: none; font: inherit; font-size: 0.8125rem; color: var(--text); text-align: left;
+    cursor: pointer; transition: background var(--fast) var(--ease); }
+  .ui-history-item:hover { background: var(--hover); }
+  .ui-history-item:focus-visible { outline-offset: -2px; }
+  .ui-history-entry.is-active .ui-history-item { background: var(--active); }
+  .ui-history-top { display: flex; align-items: center; gap: var(--space-2); font-variant-numeric: tabular-nums; }
+  .ui-history-time { font-weight: 600; }
+  .ui-history-size { color: var(--muted); }
+  .ui-history-badge { margin-left: auto; padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; font-size: 0.6875rem;
+    color: var(--muted); }
+  .ui-history-changes { display: flex; flex-direction: column; color: var(--muted); overflow-wrap: anywhere; }
+  /* over a version or a file in /trash shown read-only: when it is from, and its actions */
+  .ui-version-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); border-bottom: 1px solid var(--line);
+    padding: var(--space-1) var(--space-3); font-size: 0.875rem; }
+  .ui-version-bar[hidden] { display: none; }
+  .ui-version-text { flex: 1; min-width: 10rem; color: var(--muted); }
   .ui-files-pane .ui-side-head { gap: var(--space-1); padding-inline: var(--space-3) var(--space-1); }
-  .shell.is-dropping .ui-files-pane { outline: 2px dashed var(--accent); outline-offset: -8px; }
   @media (max-width: 959px) {
     .shell.files-open .ui-files-pane { position: fixed; inset: 0; z-index: 44; width: auto; border-left: 0; }
   }
@@ -138,11 +213,11 @@
   @media (max-width: 959px) {
     .ui-grip { display: none; }
     .ui-side { width: auto; }
-    .shell:not(.side-open) .ui-side { width: 100vw; } /* open, it covers the session: its apps are tested that wide */
+    .shell:not(.side-open) .ui-side { width: 100vw; } /* the open panel covers the session, so apps are tested that wide */
   }
 }
 
-/* The context ring in the header, and what fills the context. */
+/* The context ring in the header, and the panel that shows what fills the context. */
 @layer components {
   .ui-context { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; color: var(--muted);
     font: inherit; font-size: 0.8125rem; padding: 4px 8px; border-radius: var(--radius-s); cursor: pointer; white-space: nowrap; }
@@ -172,9 +247,8 @@
   .ui-context-panel .ui-note { margin: 0 0 var(--space-3); line-height: 1.45; }
   .ui-context-actions { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
   .ui-context-actions .ui-note { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .ui-compacting { display: flex; align-items: center; gap: var(--space-2); }
 
-  /* Images: the ones a message brought, the ones the agent looked at, and one shown whole. */
+  /* Images: those attached to a message, those the agent viewed, and one shown at full size. */
   .message-user .ui-user-images { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); margin-bottom: var(--space-2); }
   .ui-thumb { padding: 0; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--surface);
     cursor: zoom-in; overflow: hidden; line-height: 0; }
@@ -191,10 +265,10 @@
     padding: var(--space-2) var(--space-3); font-size: 0.875rem; color: var(--muted); }
   .ui-lightbox img { display: block; max-width: 96vw; max-height: calc(94vh - 3rem); object-fit: contain; background: #fff; }
 
-  /* Where the session was compacted. */
+  /* The marker where the session was compacted. */
   .ui-compaction { margin: var(--space-4) 0; font-size: 0.875rem; color: var(--muted); }
-  /* What the agent was told from the person's side (the system prompt, an [Environment] message): on the right like
-     the person's messages, a few words and ›; opened, the whole text the agent got. */
+  /* Text sent to the model on the user's side (the system prompt, an [Environment] message). It is aligned right like
+     the user's messages and shows a few words and ›; when opened, it shows the full text the model received. */
   .ui-told { margin: 0 0 var(--space-3); font-size: 0.8125rem; color: var(--muted); }
   .ui-told > details > summary {
     cursor: pointer; list-style: none; display: flex; align-items: center; gap: var(--space-1);
@@ -206,6 +280,11 @@
   .ui-told > details > summary::after { content: "›"; flex: none; transition: transform var(--fast) var(--ease); }
   .ui-told > details[open] > summary::after { transform: rotate(90deg); }
   .ui-told > details > summary:hover { background: var(--hover); color: var(--text); }
+  /* Work in progress (images being prepared, a compaction): the same pill without a disclosure, with pulsing dots. */
+  .ui-told-loading { display: flex; align-items: center; gap: var(--space-2); width: fit-content; margin-left: auto;
+    padding: 0.1875rem var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-s);
+    animation: enter var(--fast) var(--ease); }
+  .ui-told-loading .dots { width: 0.375rem; height: 0.375rem; }
   .ui-told-more { margin: var(--space-1) 0 0 auto; width: fit-content; max-width: min(42rem, 100%); text-align: left;
     white-space: pre-wrap; overflow-wrap: anywhere; font: 0.8125rem/1.5 var(--font-mono); color: var(--text);
     background: var(--code-bg); border-radius: var(--radius-s); padding: var(--space-2) var(--space-3); }
@@ -213,15 +292,18 @@
   .ui-compaction > details > summary::before, .ui-compaction > details > summary::after { content: ""; flex: 1; border-top: 1px dashed var(--line-strong); }
   .ui-compaction > details[open] { padding-bottom: var(--space-2); border-bottom: 1px dashed var(--line-strong); }
   .ui-compaction .prose { color: var(--text); }
+  /* The marker where the context was cleared (/clear): a line like a compaction's, without a disclosure. */
+  .ui-cleared { display: flex; align-items: center; gap: var(--space-3); }
+  .ui-cleared::before, .ui-cleared::after { content: ""; flex: 1; border-top: 1px dashed var(--line-strong); }
 
-  /* Settings: one button at the bottom of the session list, its menu opening upward. */
+  /* Settings: one button at the bottom of the session list; its menu opens upward. */
   .rail-bottom { padding: var(--space-2); }
   .rail-settings { display: flex; align-items: center; gap: var(--space-2); width: 100%; padding: 0.5rem var(--space-3);
     border: 0; border-radius: var(--radius-s); background: transparent; color: var(--text); font: inherit; font-weight: 600; text-align: left; }
   .rail-settings:hover, .rail-settings[aria-expanded="true"] { background: var(--hover); }
   .rail-settings .icon { width: 1.125rem; height: 1.125rem; }
   .menu .menu-count { margin-left: auto; color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
-  .menu .menu-go { color: var(--faint); width: 0.75rem; text-align: right; } /* it opens a dialog */
+  .menu .menu-go { color: var(--faint); width: 0.75rem; text-align: right; } /* the item opens a dialog or a submenu */
   .menu .menu-count:empty + .menu-go { margin-left: auto; }
   .menu .menu-line { margin-top: var(--space-1); padding-top: var(--space-1); border-top: 1px solid var(--line); }
   /* a switch: green when on, red when off */
@@ -231,7 +313,7 @@
     border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.3); transition: transform var(--fast) var(--ease); }
   [aria-checked="true"] > .ui-switch { background: var(--ok); }
   [aria-checked="true"] > .ui-switch::after { transform: translateX(0.875rem); }
-  /* the theme: its three choices side by side on one line */
+  /* the theme's three choices side by side on one line */
   .menu .menu-theme { display: flex; align-items: center; gap: var(--space-2); padding-left: var(--space-3); }
   .menu-theme-label { font-size: 0.9375rem; }
   .menu-segments { display: flex; margin-left: auto; padding: 2px; border-radius: var(--radius-s); background: var(--hover); }
@@ -240,25 +322,144 @@
   .menu .menu-segments [role="menuitemradio"]::before { content: none; }
   .menu .menu-segments [role="menuitemradio"][aria-checked="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / 0.15); }
   .ui-wide-dialog { width: min(36rem, calc(100vw - 2rem)); }
-    border: 1px solid var(--line-strong); border-radius: var(--radius-s); background: var(--bg); color: var(--text); resize: vertical; }
   .button-danger-text { color: var(--danger); }
-  .rail-bottom .menu { z-index: 70; } /* above a toast that is still showing */
-  @media (max-width: 520px) { /* text over its buttons, not squeezed beside them */
+  .rail-bottom .menu { z-index: 70; } /* above a toast that is still visible */
+  @media (max-width: 520px) { /* the text above its buttons, not squeezed beside them */
     .ui-credential { flex-wrap: wrap; }
     .ui-credential-text { flex-basis: 100%; }
   }
 }
+/* A document in the panel (doc-view.js): a card for each page with the text the agent reads (ui-doc-body), a PDF's or
+   Word file's under its page number on the grey around the pages. */
 @layer components {
-  .ui-pdf { flex: 1; min-height: 0; overflow: auto; padding: var(--space-3); display: flex; flex-direction: column; align-items: center; gap: var(--space-3); background: var(--hover); }
-  .ui-pdf-page { display: block; width: 100%; max-width: 60rem; height: auto; background: #fff; box-shadow: var(--shadow-s); }
+  .ui-doc { flex: 1; min-height: 0; min-width: 0; overflow: auto; padding: var(--space-3); display: flex; flex-direction: column;
+    gap: var(--space-3); background: var(--hover); }
+  .ui-doc > .ui-hint { padding: var(--space-2); }
+  .ui-doc-page { flex: none; width: 100%; max-width: 60rem; min-width: 0; margin-inline: auto; scroll-margin-top: var(--space-3); }
+  .ui-doc-page-head { margin: 0 0 var(--space-1); text-align: center; font-size: 0.75rem; font-weight: 500; color: var(--muted); }
+  .ui-doc-body { box-sizing: border-box; min-width: 0; padding: var(--space-3) var(--space-4) var(--space-4); background: var(--surface);
+    border: 1px solid var(--line); border-radius: var(--radius-s); box-shadow: var(--shadow-s); overflow-wrap: anywhere;
+    font-size: 0.875rem; line-height: 1.5; }
+  .ui-doc-page:not(.is-built) .ui-doc-body { min-height: 40rem; } /* reserves height, so only pages near the view are built */
+  .ui-doc-body > div, .ui-doc-body li { white-space: pre-wrap; }
+  .ui-doc-body ul, .ui-doc-body ol, .ui-doc-body table { white-space: normal; }
+  .ui-doc-body > div, .ui-doc-body > .ui-doc-h { margin: 0.5em 0; }
+  .ui-doc-body pre { white-space: pre-wrap; margin: 0.5em 0; font-size: 0.8125rem; }
+  .ui-doc-h { font-size: 1rem; line-height: 1.3; }
+  h3.ui-doc-h { font-size: 1.125rem; }
+  .ui-doc-running { color: var(--muted); font-size: 0.75rem; }
+  .ui-doc-field { color: var(--muted); }
+  .ui-doc-table { max-width: 100%; overflow-x: auto; margin: 0.5em 0; overflow-wrap: normal; } /* a wide table scrolls within itself */
+  .ui-doc-table table { border-collapse: collapse; font-size: 0.8125rem; }
+  .ui-doc-table td { border: 1px solid var(--line-strong); padding: 0.125rem 0.375rem; vertical-align: top; }
+  .ui-doc-head-row td { font-weight: 600; background: var(--hover); }
+  .ui-doc-img { display: block; max-inline-size: 100%; height: auto; margin: 0.5em 0; background: #fff; }
+  .ui-doc-img.is-loading { min-height: 4rem; min-width: 4rem; background: var(--hover); }
+  .ui-doc-visual { margin: 0.5em 0; min-width: 0; }
+  .ui-doc-visual-text { color: var(--muted); font-size: 0.8125rem; white-space: pre-wrap; }
+  .ui-doc-unavailable { display: grid; gap: 2px; margin: 0.5em 0; padding: var(--space-2) var(--space-3); border: 1px dashed var(--line-strong);
+    border-radius: var(--radius-s); color: var(--muted); font-size: 0.8125rem; white-space: normal; }
+  .ui-doc-alt { color: var(--text); }
+  .ui-doc-jump { all: unset; color: var(--accent); text-decoration: underline; cursor: pointer; }
+  .ui-doc-jump:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  /* The view with an Excel file's sheet tabs above it; the tabs scroll horizontally and the view is below them. */
+  .ui-doc-frame { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+  .ui-doc-tabs { flex: none; display: flex; gap: 2px; overflow-x: auto; overflow-y: hidden; padding: var(--space-1) var(--space-2) 0;
+    border-bottom: 1px solid var(--line); background: var(--surface); scrollbar-width: thin; }
+  .ui-doc-tab { flex: none; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-bottom: -1px;
+    padding: var(--space-1) var(--space-3); border: 1px solid transparent; border-radius: var(--radius-s) var(--radius-s) 0 0;
+    background: none; color: var(--muted); font: inherit; font-size: 0.8125rem; cursor: pointer; }
+  .ui-doc-tab:hover { color: var(--text); background: var(--hover); }
+  .ui-doc-tab[aria-selected="true"] { color: var(--text); font-weight: 600; background: var(--hover); border-color: var(--line) var(--line) var(--hover); }
+  .ui-doc-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  /* A presentation's slide bar: previous, the position (n / all) with an invisible list of slides on top of it, and
+     next. The list takes no width of its own, so a long title does not widen the bar; its 16px font size prevents a
+     phone from zooming in. */
+  .ui-doc-nav { flex: none; display: flex; align-items: center; justify-content: center; gap: var(--space-1);
+    padding: 2px var(--space-2); border-bottom: 1px solid var(--line); background: var(--surface); }
+  .ui-doc-step { width: 2rem; height: 2rem; font-size: 1.25rem; line-height: 1; }
+  .ui-doc-step[aria-disabled="true"] { opacity: 0.35; }
+  .ui-doc-step[aria-disabled="true"]:hover { background: transparent; color: var(--muted); }
+  .ui-doc-slide { display: grid; border: 1px solid var(--line-strong); border-radius: var(--radius-s); }
+  .ui-doc-slide:hover { background: var(--hover); }
+  .ui-doc-slide:not(.is-pointer):has(.ui-doc-slide-pick:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .ui-doc-slide > * { grid-area: 1 / 1; }
+  .ui-doc-slide-at { padding: var(--space-1) var(--space-3); font-size: 0.875rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ui-doc-slide-pick { contain: size; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; opacity: 0; font-size: 16px; cursor: pointer; }
+  .ui-doc-slide-pick:focus-visible { outline: none; }
+  .ui-doc:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+}
+/* The drop targets for files dragged from outside the page, while the files are over it (app.js #listenForDrops). */
+@layer components {
+  .ui-files-pane.is-drop-target { outline: 2px dashed var(--accent); outline-offset: -8px; }
+  .composer.is-drop-target .composer-box { outline: 2px dashed var(--accent); outline-offset: 2px; }
+}
+/* A place shown by reveal.js: its passage is marked, and the place is flashed once with a colour overlay that fades. */
+@layer components {
+  mark.ui-hit-mark { background: color-mix(in srgb, var(--accent) 28%, transparent); color: inherit; border-radius: 2px; padding: 0; }
+  :where(.is-flash) { position: relative; } /* zero specificity, so an element with another position value keeps it */
+  .is-flash::after { content: ""; position: absolute; inset: 0; background: color-mix(in srgb, var(--accent) 24%, transparent);
+    border-radius: inherit; pointer-events: none; animation: flash-fade 1.6s ease-out forwards; }
+  .is-flash-section::after { inset-block: -0.25em; } /* for a section's blocks, the overlay also covers the margins between them */
+  .ui-doc-body > * { scroll-margin-block: 0.5em; } /* a place scrolled to the view's edge keeps its flash visible */
+  @keyframes flash-fade { to { opacity: 0; } }
+  mark.is-flash-text { animation: flash-text 1.6s ease-out; }
+  @keyframes flash-text { from { background-color: color-mix(in srgb, var(--accent) 50%, transparent); } }
+  @media (prefers-reduced-motion: reduce) { /* a colour fade is not motion, so it stays */
+    .is-flash::after { animation: flash-fade 1.6s ease-out forwards !important; }
+    mark.is-flash-text { animation: flash-text 1.6s ease-out !important; }
+  }
+  .ui-cite { all: unset; display: inline; padding: 0 0.3em; border-radius: 0.375em; background: color-mix(in srgb, var(--accent) 12%, transparent);
+    color: var(--accent); cursor: pointer; overflow-wrap: anywhere; }
+  .ui-cite:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+  .ui-cite:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+}
+/* New session and the session search share one row of fixed height. While the search is closed, New fills the row
+   beside the search icon; while it is open, New shrinks to its icon (a square) and the field fills the row. Also the
+   matches grouped by session, and × to clear the field. */
+@layer components {
+  .rail-row { --rail-row: 2.5rem; display: flex; gap: var(--space-2); height: var(--rail-row); min-width: 0; }
+  .rail-row > .rail-new, .rail-row > .rail-search { height: 100%; min-width: var(--rail-row); flex: 0 1 var(--rail-row);
+    transition: flex-grow 200ms var(--ease), background var(--fast) var(--ease); }
+  .rail-row > .rail-new { flex-grow: 1; overflow: hidden; white-space: nowrap; padding-block: 0;
+    padding-inline: calc((var(--rail-row) - 2px - 1.25rem) / 2); } /* centres the icon when only the icon is visible */
+  .rail-row.is-searching > .rail-new { flex-grow: 0; }
+  .rail-row.is-searching > .rail-search { flex-grow: 1; }
+  .rail-new-label { min-width: 0; overflow: hidden; }
+  .rail-search-open { width: 100%; height: 100%; display: grid; place-items: center; padding: 0; border-radius: var(--radius);
+    border: 1px solid var(--line-strong); background: var(--surface); box-shadow: var(--shadow-s); color: var(--muted); cursor: pointer;
+    transition: background var(--fast) var(--ease); }
+  .rail-search-open .icon { width: 1.125rem; height: 1.125rem; }
+  .rail-search-open:focus-visible, .rail-new:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .rail-search-field { position: relative; height: 100%; }
+  .rail-search .search { height: 100%; }
+  @media (prefers-reduced-motion: reduce) {
+    .rail-row > .rail-new, .rail-row > .rail-search { transition: none; }
+  }
+  .rail-search .search { padding-right: 2.5rem; }
+  .rail-search .search::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; display: none; }
+  .rail-search-clear { position: absolute; top: 0; right: 0; bottom: 0; display: grid; place-items: center; padding: 0 0.75rem;
+    border: 0; border-radius: 0 999px 999px 0; background: none; color: var(--faint); cursor: pointer; }
+  .rail-search .rail-search-clear .icon { position: static; transform: none; pointer-events: none; }
+  .rail-search-clear:hover { color: var(--text); }
+  .rail-search-clear:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .rail-hit-group { margin-top: var(--space-3); min-width: 0; }
+  .rail-hit-session { display: flex; align-items: baseline; gap: var(--space-2); margin: 0; padding: 0 var(--space-3); font-size: 0.9375rem; font-weight: 600; min-width: 0; }
+  .rail-hit-session .rail-hit-title { flex: 1; min-width: 0; }
+  .rail-hit-count { flex: none; font-size: 0.75rem; font-weight: 400; color: var(--faint); }
+  .rail-hit-group .rail-hits { margin-top: 2px; }
+  .rail-hit-where { display: flex; gap: var(--space-1); min-width: 0; }
+  .rail-hit-badge { flex: none; padding: 0 0.375rem; border-radius: 999px; background: var(--hover); color: var(--muted); }
+  .rail-hit-file { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 }
 @layer components {
-  /* The session keeps room beside a wide panel: a width saved on a larger window never squeezes it to nothing. */
+  /* The session keeps a minimum width beside a wide panel, so a panel width saved on a larger window cannot shrink the
+     session to nothing. */
   @media (min-width: 960px) {
     .workspace > .session-view { min-width: 22rem; }
     .ui-side { flex-shrink: 1; min-width: 20rem; }
   }
-  /* A narrow header keeps what matters: the title, the context ring and Files. */
+  /* A narrow header keeps the title, the context ring and Files visible. */
   @media (max-width: 760px) {
     .ui-context { padding-inline: 4px; }
   }
@@ -288,13 +489,14 @@
   .ui-chip-open .file-chip { list-style: none; }
 }
 @layer components {
-  /* Edit sits under the last message the person wrote; Try again beside Copy on the last answer. */
+  /* Edit is shown under the user's last message; Try again is shown beside Copy on the last answer. */
   .ui-edit-row { display: none; justify-content: flex-end; margin-top: 4px; }
   .message-user:not(:has(~ .message-user)) .ui-edit-row { display: flex; }
   .ui-retry { display: none; }
+  .ui-msg-time { align-self: center; padding: var(--space-1); color: var(--faint); font-size: 0.8125rem; white-space: nowrap; cursor: default; }
   .message-assistant:last-child .ui-retry { display: inline-flex; }
 }
-/* Connecting a model: the page before there is one, and the dialog; the model menu in the header. */
+/* Connecting a model: the page shown before any model is connected, the dialog, and the model menu in the composer. */
 @layer components {
   .ui-connect-page { min-height: 100dvh; display: grid; place-items: center; padding: var(--space-4); box-sizing: border-box; background: var(--bg); }
   .ui-connect-card { width: min(34rem, 100%); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-l);
@@ -352,12 +554,40 @@
   .ui-model-name { font-weight: 600; font-size: 0.9375rem; }
   .ui-model-pick .ui-note { overflow-wrap: anywhere; }
   .ui-model-row.is-current .ui-model-name::after { content: "\00a0✓"; color: var(--accent); font-weight: 600; }
-  /* The level menu beside the model's: what the session's agent may do */
-  .ui-level.is-apps { color: var(--danger); }
-  .ui-level-says.is-warning { color: var(--danger); }
-  .ui-level-panel .ui-model-pick .ui-note { white-space: normal; }
   .ui-page { background: #fff; }
-  .ui-level-panel { width: min(26rem, calc(100vw - 2rem)); max-height: calc(100dvh - 6rem); overflow-y: auto; }
+  /* The Permissions menu beside the model menu: two groups (the agent's, the interactive pages'), each permission with
+     its two choices and a line under it; the active choice is marked (✓, bold) */
+  .ui-permissions-panel { width: min(28rem, calc(100vw - 2rem)); max-height: calc(100dvh - 16px); overflow-y: auto;
+    padding-block: var(--space-1); }
+  .ui-permission-group + .ui-permission-group { margin-top: var(--space-1); border-top: 1px solid var(--line); }
+  .ui-permission-group-name { margin: 6px 0 0; padding-inline: 10px 4px; font-size: 0.6875rem; font-weight: 600;
+    letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+  .ui-permission-note { flex-basis: 100%; margin: 0; padding-left: calc(14px + var(--space-2)); color: var(--muted);
+    font-size: 0.8125rem; line-height: 1.4; }
+  .ui-permission { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--space-2); padding: 5px 4px 6px 10px; font-size: 0.9375rem; }
+  /* on a narrow screen, the name wraps between words and the choices stay on its line; no word wraps under them */
+  .ui-permission > span { flex: 1; min-width: min-content; }
+  .ui-permission > .ui-segments { flex: none; flex-wrap: nowrap; }
+  .ui-permission + .ui-permission { border-top: 1px solid var(--line); }
+  .ui-permission-name { display: inline-flex; align-items: center; gap: var(--space-2); }
+  .ui-permission-sites { flex: none; font-size: 0.8125rem; white-space: nowrap; color: var(--muted); background: none;
+    border: 1px solid var(--line-strong); border-radius: 999px; padding: 0.125rem var(--space-2); }
+  .ui-permission-sites:hover { background: var(--hover); color: var(--text); }
+  /* each permission's icon is grey when off (Off, Ask first) and blue when on (On, Always), here and on the button */
+  .ui-permission-name .icon { flex: none; width: 14px; height: 14px; color: var(--muted); }
+  .ui-permission-name .icon.is-on { color: var(--granted); }
+  /* the button shows only the three icons: faded when off (at least 3:1 contrast with the composer, light and dark),
+     blue with a soft glow when on (each icon's box is wider than the icon but no taller than the line) */
+  .ui-permission-icons { display: inline-flex; align-items: center; gap: 4px; }
+  .ui-permission-icons .icon { flex: none; box-sizing: content-box; width: 15px; height: 15px; padding: 4px; margin-block: -4px;
+    border-radius: 50%; color: var(--muted); opacity: 0.75; }
+  .ui-permission-icons .icon.is-on { color: var(--granted); opacity: 1;
+    background: radial-gradient(circle, var(--granted-glow) 0%, transparent 72%); }
+  .ui-permission .ui-segments > button.is-on { color: var(--granted); background: var(--granted-tint); }
+  .ui-permission .ui-segments > button { font-size: 0.875rem; padding: 0.25rem var(--space-3); }
+  @media (max-width: 30rem) { .ui-permission .ui-segments > button { padding-inline: var(--space-2); } }
+  .ui-permission .ui-segments > button[aria-pressed="true"] { font-weight: 600; }
+  .ui-permission .ui-segments > button[aria-pressed="true"]::before { content: "✓\00a0"; }
   .ui-sites:empty { display: none; }
   .ui-sites { border-top: 1px solid var(--line); padding-top: var(--space-3); margin-bottom: var(--space-3); }
   .ui-sites > .ui-note { margin: 0 0 var(--space-2); }
@@ -365,6 +595,8 @@
   .ui-site { display: inline-flex; align-items: center; gap: 2px; padding: 2px 2px 2px 10px; border: 1px solid var(--line);
     border-radius: 999px; font-size: 0.875rem; }
   .ui-site.is-credential { padding-right: 10px; gap: 6px; }
+  .ui-site.is-ignored { gap: 4px; }
+  .ui-site.is-ignored .button { padding: 1px 6px; }
   .ui-site .rail-toggle { width: 1.5rem; height: 1.5rem; }
   .ui-site-add { display: flex; gap: var(--space-2); }
   .ui-site-input { flex: 1; min-width: 0; font: inherit; padding: 4px 8px; border: 1px solid var(--line-strong);
@@ -374,7 +606,6 @@
   .ui-rule > input { margin-top: 3px; }
   .ui-rule > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .ui-rule .ui-note { margin: 0; white-space: normal; }
-  .ui-level-panel { overflow-x: hidden; }
   /* The model menu beside Send */
   .composer .ui-model { max-width: 12rem; padding: 6px 10px; border-radius: 999px; font-size: 0.8125rem; }
   .ui-remove { margin-right: auto; color: var(--danger); }
@@ -403,17 +634,14 @@
   .ui-seen .ui-thumb { flex: none; }
   .ui-context-actions .button { flex: none; white-space: nowrap; }
   .ui-context-actions .link-button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
-  /* A header too narrow for everything keeps the title and Files: the model's name shrinks, then goes (it is in the
-     context panel too). */
+  /* When the session view is narrow, the title and Files keep their room; the model name shrinks, down to no width
+     (the model is also shown in the context panel). */
   .session-view { container-type: inline-size; }
   .session-title { min-width: 5rem; }
   .ui-model { flex: 0 1 auto; min-width: 0; }
   @container (max-width: 540px) { .composer .ui-model { max-width: 8rem; } }
-  .composer .ui-level, .composer .ui-level.ui-model { max-width: none; flex: none; } /* the level is read whole; the model's name may shrink */
-  .composer .ui-effort.ui-model { max-width: none; flex: none; }
-  /* a narrow session keeps the model's name readable: the effort is then chosen in the model menu */
-  @container (max-width: 540px) { .composer .ui-effort { display: none; } }
-  .ui-effort-lead { margin: 0 0 var(--space-2); white-space: normal; }
+  .composer .ui-permissions.ui-model { max-width: none; flex: none; } /* shown in full; only the model name shrinks */
+  .ui-model-effort { flex: none; margin-left: 2px; color: var(--muted); } /* the name shrinks first */
   .ui-effort-line { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-2);
     padding: var(--space-2) 10px 0; border-top: 1px solid var(--line); font-size: 0.9375rem; }
   .ui-segments { display: flex; flex-wrap: wrap; margin-left: auto; padding: 2px; border-radius: var(--radius-s); background: var(--hover); }
@@ -422,8 +650,6 @@
   .ui-segments > button:hover { color: var(--text); }
   .ui-segments > button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / 0.15); }
   .ui-segments > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  .ui-level-panel .ui-model-list:last-child { margin-bottom: 0; }
-  .ui-pdf-wait { align-self: flex-start; }
 }
 
 @layer components {

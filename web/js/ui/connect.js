@@ -1,13 +1,13 @@
 // @ts-check
 /**
- * Adding or changing a model: one form. What it needs is the API's address (and its key, if it wants one); the
- * models the API lists (GET <address>/models) are offered to choose from, and where it lists none the model's name
- * is typed. Advanced holds the rest, each as the person gives it: which API takes the requests (Chat Completions,
- * else Responses), the name the menu shows, the context window, whether the model sees images, and how its thinking
- * is set (the request's field and its levels). Nothing is tested or guessed, and nothing changes later because of
- * what an API answers. A real form with a password field, so the browser's password manager offers to keep the key;
- * it is kept in this page's memory only. Shown as the whole page before any model is connected, and in
- * the Models dialog.
+ * The form for adding or changing a model. It needs the API's URL (and its key, if the API requires one). The models
+ * the API lists (GET <url>/models) are offered in a select; where the API lists none, the user types the model's
+ * name. Advanced holds the other settings, each as the user enters it: which API receives the requests (Chat
+ * Completions, else Responses), the name shown in the menu, the context window, whether the model accepts images, and
+ * how its thinking is set (the request field and its levels). Nothing is tested or guessed, and nothing is changed
+ * later because of an API response. It is a real form with a password field, so that the browser's password manager
+ * offers to save the key; the page stores the key only in its memory. The form is shown as the whole page before any
+ * model is connected, and in the Models dialog.
  *
  * @typedef {import("../runtime/connection.js").Connection} Connection
  * @typedef {import("../runtime/connection.js").Preset} Preset
@@ -21,14 +21,14 @@ const field = (label, control, hint = "") =>
   el("div", { class: "field" }, el("label", { for: control.id }, label), control,
     hint ? (typeof hint === "string" ? el("p", { class: "ui-note" }, hint) : hint) : null);
 
-/** A request field's name: letters, digits, _ and -, with dots for a field inside another. */
+/** A valid request field name: letters, digits, _ and -, with dots separating nested fields. */
 const FIELD_NAME = /^[A-Za-z_][\w-]*(\.[A-Za-z_][\w-]*)*$/;
 
-/** The select's choice that shows the box to type a model's name in. */
+/** The value of the select option that shows the text input for typing a model name. */
 const TYPE_IT = "\u0000type";
 
 /**
- * The form: a model to add, or (initial) one to change. onDone gets the connection once it is saved.
+ * Builds the form for adding a model, or for changing initial. onDone receives the connection after it is saved.
  * @param {{initial?: Connection | null, onDone: (c: Connection) => void, onCancel?: () => void, onRemove?: () => void,
  *          intro?: boolean}} options
  */
@@ -36,12 +36,12 @@ export function connectForm({ initial = null, onDone, onCancel, onRemove, intro 
   const input = (/** @type {Record<string, string>} */ attributes) => /** @type {HTMLInputElement} */ (el("input", attributes));
   const url = input({ type: "url", name: "username", id: "ui-model-url", required: "", autocomplete: "username",
     placeholder: "https://models.example.org/v1", spellcheck: "false", value: initial?.url ?? "" });
-  const had = initial ? keyOf(initial) : ""; // the key this page has for it now
+  const had = initial ? keyOf(initial) : ""; // the key this page currently holds for the connection
   const key = input({ type: "password", name: "password", id: "ui-model-key", autocomplete: "current-password",
-    placeholder: initial?.keyed && !had ? "Asked for when needed" : "Optional" });
+    placeholder: initial?.keyed && !had ? "Prompted when needed" : "Optional" });
   key.value = had;
 
-  // The model: chosen from the API's list, or typed (the API lists none, or the person chooses "Type a name").
+  // The model is chosen from the API's list or typed (when the API lists none, or the user chooses "Type a name").
   const select = /** @type {HTMLSelectElement} */ (el("select", { id: "ui-model-pick" }));
   const typed = input({ type: "text", id: "ui-model-typed", spellcheck: "false", autocomplete: "off",
     placeholder: "Model name", value: initial?.model ?? "" });
@@ -50,7 +50,7 @@ export function connectForm({ initial = null, onDone, onCancel, onRemove, intro 
   select.hidden = true;
   modelField.hidden = !initial;
 
-  // Advanced: each as the person gives it.
+  // Advanced settings, each as the user enters it.
   const api = (/** @type {string} */ value, /** @type {string} */ path) => {
     const radio = input({ type: "radio", name: "ui-model-api", value });
     radio.checked = (initial?.api === "responses") === (value === "responses");
@@ -74,12 +74,12 @@ export function connectForm({ initial = null, onDone, onCancel, onRemove, intro 
     el("fieldset", { class: "ui-api" }, el("legend", {}, "API"), el("div", { class: "ui-radio-row" }, sessionApi.row, responsesApi.row)),
     field("Name in the menu", name),
     field("Context window (tokens)", context, contextNote),
-    el("label", { class: "ui-check" }, vision, el("span", {}, "Sees images")),
+    el("label", { class: "ui-check" }, vision, el("span", {}, "Supports image input")),
     el("div", { class: "ui-two" },
       field("Reasoning field", effortField),
       field("Levels", levels),
-      field("Starts at", start)),
-    el("p", { class: "ui-note ui-effort-note" }, "Field and levels, lowest first. Empty: no effort menu.")));
+      field("Default effort", start)),
+    el("p", { class: "ui-note ui-effort-note" }, "Enter the API field and list levels from lowest to highest. Leave both blank to hide the effort menu.")));
 
   const status = el("div", { class: "ui-connect-status", role: "status" });
   const submit = el("button", { type: "submit", class: "button button-primary" }, initial ? "Save" : "Add");
@@ -88,13 +88,16 @@ export function connectForm({ initial = null, onDone, onCancel, onRemove, intro 
   const remove = onRemove ? el("button", { type: "button", class: "button button-quiet ui-remove" }, "Remove") : null;
   remove?.addEventListener("click", () => onRemove?.());
 
-  /** @param {string} text @param {boolean} [bad] @param {string} [answer] the whole answer that came, folded below */
+  /** @param {string} text @param {boolean} [bad] @param {string} [answer] the whole API response, shown collapsed below */
   const say = (text, bad = false, answer = "") => {
     status.replaceChildren(answer ? answerView(text, answer) : text);
     status.classList.toggle("is-bad", bad);
   };
 
-  /** What is wrong with a field, said right under it (Advanced opened for it); gone once the field is changed. @param {HTMLInputElement} control @param {string} text */
+  /**
+   * Shows an error directly under a field (opening Advanced if the field is in it); the error is removed when the
+   * field's value changes. @param {HTMLInputElement} control @param {string} text
+   */
   const refuse = (control, text) => {
     if (advanced.contains(control)) advanced.open = true;
     const problem = el("p", { class: "ui-field-error", role: "alert" }, text);
@@ -107,8 +110,8 @@ export function connectForm({ initial = null, onDone, onCancel, onRemove, intro 
     }, { once: true });
   };
 
-  // The models this installation offers that need the person's own key (on the first page also those it shares):
-  // one click fills the form in as models.json says them.
+  // The models this installation offers that need the user's own key (on the first page, also the models it shares).
+  // Clicking one that needs a key fills in the form with its values from models.json.
   const offerList = el("div", { class: "ui-presets" });
   offerList.hidden = true;
   if (!initial) {
@@ -116,11 +119,11 @@ export function connectForm({ initial = null, onDone, onCancel, onRemove, intro 
       const list = intro ? all : all.filter((one) => !one.shared);
       if (!list.length) return;
       offerList.hidden = false;
-      offerList.replaceChildren(el("p", { class: "ui-presets-label" }, "Offered here"), ...list.map((one) => {
+      offerList.replaceChildren(el("p", { class: "ui-presets-label" }, "Available from this server"), ...list.map((one) => {
         const button = el("button", { type: "button", class: "ui-preset" }, el("span", { class: "ui-model-name" }, one.name),
           el("span", { class: "ui-note" }, [one.note, one.shared ? "No key needed." : "Needs your own key."].filter(Boolean).join(" ")));
         button.addEventListener("click", async () => {
-          if (one.shared) { // the installation has its key: connect at once
+          if (one.shared) { // the server holds the key, so connect immediately
             say(`Connecting to ${one.name}…`);
             try {
               onDone(await connectShared(one));
@@ -149,33 +152,34 @@ export function connectForm({ initial = null, onDone, onCancel, onRemove, intro 
   }
 
   /** @type {{id: string, context: number | null}[] | null} */
-  let models = null; // the API's list, once it gave one
-  let listedFor = initial ? `${initial.url}\n${had}` : ""; // the address and key the list was last asked for
+  let models = null; // the API's model list, once the API has returned one
+  let listedFor = initial ? `${initial.url}\n${had}` : ""; // the URL and key of the last list request
   /** @type {{at: string, promise: Promise<"listed" | "type" | "same">} | null} */
-  let asking = null; // the asking under way
-  // a window the person typed (now or before: contextSet) or models.json gave is kept; else it follows the model chosen
+  let asking = null; // the list request in progress
+  // A context window that the user typed (now, or earlier as recorded by contextSet) or that models.json gave is not
+  // changed; otherwise the window follows the chosen model.
   let contextTouched = Boolean(initial?.contextSet);
 
   const address = () => url.value.trim().replace(/\/+$/, "");
   const modelId = () => (select.hidden || select.value === TYPE_IT ? typed.value : select.value).trim();
 
-  /** Show the model's control: the list (with "Type a name") or the box. */
+  /** Shows the model control, which is the list (with "Type a name") or the text input. */
   const showModel = () => {
     const typing = select.hidden || select.value === TYPE_IT;
     typed.hidden = !typing;
     modelLabel.setAttribute("for", select.hidden ? typed.id : select.id);
     if (!typing && typed.value !== select.value) typed.value = select.value;
     name.placeholder = modelId() || "The model's name";
-    // the context window the list gives for the model, unless the person set one
+    // the context window that the list gives for the model, unless the user set one
     const listed = models?.find((m) => m.id === modelId())?.context ?? null;
-    // Edit, the saved model, no list (yet): its saved window stays
+    // when editing with the saved model selected and no list received (yet), the saved window is not changed
     const kept = contextTouched || (initial && !models && modelId() === initial.model);
     if (!kept) context.value = String(listed ?? DEFAULT_CONTEXT);
-    contextFrom = kept ? "" : listed ? "From the API. " : "Not given by the API. ";
+    contextFrom = kept ? "" : listed ? "From the API. " : "Not reported by the API. ";
     describeContext();
   };
   let contextFrom = "";
-  /** What the window does here: it is not sent; the session is compacted at COMPACT_AT of it. */
+  /** Describes how the window is used. It is not sent to the API; the session is compacted at COMPACT_AT of it. */
   const describeContext = () => {
     const tokens = Math.round(Number(context.value));
     contextNote.textContent = `${contextFrom}Compacts at ${COMPACT_AT * 100}%`
@@ -183,7 +187,7 @@ export function connectForm({ initial = null, onDone, onCancel, onRemove, intro 
   };
   describeContext();
   select.addEventListener("change", () => {
-    if (select.value === TYPE_IT) typed.value = ""; // a name the list does not have: the box starts empty
+    if (select.value === TYPE_IT) typed.value = ""; // for a name the list does not have, the text input starts empty
     showModel();
     if (select.value === TYPE_IT) typed.focus();
   });
@@ -195,7 +199,8 @@ export function connectForm({ initial = null, onDone, onCancel, onRemove, intro 
   });
 
   /**
-   * Ask the API for its models (again only for another address or key; while it is asked, the same asking).
+   * Requests the API's model list. A new request is made only for a different URL or key; while a request is in
+   * progress, its promise is returned.
    * @returns {Promise<"listed" | "type" | "same">}
    */
   const list = () => {
@@ -209,7 +214,7 @@ export function connectForm({ initial = null, onDone, onCancel, onRemove, intro 
     return promise;
   };
 
-  /** @param {string} at the address and key asked with @returns {Promise<"listed" | "type" | "same">} */
+  /** @param {string} at the URL and key of this request @returns {Promise<"listed" | "type" | "same">} */
   const ask = async (at) => {
     say("Loading models…");
     let result;
@@ -218,10 +223,11 @@ export function connectForm({ initial = null, onDone, onCancel, onRemove, intro 
     } catch (error) {
       result = { problem: { message: error instanceof Error ? error.message : String(error), answer: "" } };
     }
-    if (asking && asking.at !== at) return asking.promise; // the address or key changed meanwhile: that asking counts
+    if (asking && asking.at !== at) return asking.promise; // the URL or key changed meanwhile; return the newer result
     asking = null;
     modelField.hidden = false;
-    // a name the person typed stays typed if the list does not have it; a model chosen from an earlier list does not
+    // a name the user typed stays in the text input if the list does not have it; a model chosen from an earlier list
+    // does not
     const before = modelId();
     const typing = (select.hidden || select.value === TYPE_IT) && Boolean(before);
     if ("models" in result && result.models.length) {
@@ -241,7 +247,8 @@ export function connectForm({ initial = null, onDone, onCancel, onRemove, intro 
       say("No models listed. Type the name.");
       return "type";
     }
-    // no list: what came instead, as it came; the model's name can be typed (or the address or key changed)
+    // no list: show the error and the API's response unchanged; the user can type the model name, or change the URL
+    // or key
     status.replaceChildren(answerView(result.problem.message, result.problem.answer),
       el("span", { class: "ui-note" }, "Type the model name, or check address and key."));
     status.classList.add("is-bad");
@@ -271,7 +278,8 @@ export function connectForm({ initial = null, onDone, onCancel, onRemove, intro 
       }
       const before = modelId();
       const outcome = await list();
-      // listed just now: the person chooses among several (a model already chosen that the list has stays chosen)
+      // the list just arrived with several models, so the user chooses one (a model already chosen that is in the
+      // list stays selected)
       if (outcome === "listed" && models && models.length > 1 && !models.some((m) => m.id === before)) {
         say(`${models.length} models`);
         select.focus();
@@ -279,13 +287,13 @@ export function connectForm({ initial = null, onDone, onCancel, onRemove, intro 
       }
       const id = modelId();
       if (!id) {
-        if (outcome !== "type") refuse(typed, "Type the model name."); // else: the answer is shown
+        if (outcome !== "type") refuse(typed, "Type the model name."); // otherwise the status shows the list result
         return;
       }
       const field = effortField.value.trim();
       const values = [...new Set(levels.value.split(",").map((v) => v.trim()).filter(Boolean))];
       if (field && !FIELD_NAME.test(field)) {
-        refuse(effortField, "Letters, digits, _ and -. A dot for a nested field.");
+        refuse(effortField, "Use letters, digits, _, and - (use a dot for nested fields).");
         return;
       }
       if (field && !values.length) {
@@ -306,7 +314,8 @@ export function connectForm({ initial = null, onDone, onCancel, onRemove, intro 
         refuse(context, "At least 1024.");
         return;
       }
-      // the key: as typed; one this page had and the person emptied is gone; one it did not have stays asked for
+      // The key is saved as typed. A key this page had and the user cleared is forgotten; a key this page did not have
+      // is still prompted for when needed.
       const cleared = Boolean(initial && had && !key.value);
       if (cleared && initial) forgetKey(initial);
       /** @type {Connection} */
@@ -326,7 +335,8 @@ export function connectForm({ initial = null, onDone, onCancel, onRemove, intro 
 
   if (initial) {
     showModel();
-    // the API's list, to choose another model there; asked for now where the page can ask (it has the key, or none is needed)
+    // request the API's list so that the user can choose another model, if the page can (it holds the key, or the API
+    // needs none)
     if (!initial.keyed || had) {
       listedFor = "";
       void list();
@@ -335,10 +345,13 @@ export function connectForm({ initial = null, onDone, onCancel, onRemove, intro 
   return { form, focus: () => (initial ? url : url.value ? key : url).focus() };
 }
 
-/** The whole page, before any model is connected. @param {HTMLElement} root @param {(c: Connection) => void} onDone */
+/**
+ * Shows the form as the whole page, before any model is connected.
+ * @param {HTMLElement} root @param {(c: Connection) => void} onDone
+ */
 export function connectPage(root, onDone) {
   const { form, focus } = connectForm({ intro: true, onDone: (c) => {
-    form.replaceWith(); // the form goes: the browser takes the form as sent, and offers to keep the key
+    form.replaceWith(); // removing the form makes the browser treat it as submitted and offer to save the key
     onDone(c);
   } });
   root.className = "app ui-connect-page";

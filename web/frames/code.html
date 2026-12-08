@@ -2,37 +2,36 @@
 <meta charset="utf-8">
 <title>code runner</title>
 <script>
-// The code frame: where run_js runs the model's JavaScript. It sits in <iframe sandbox="allow-scripts"> with no
-// origin of its own. Its policy names no address at all: this inline script (by its hash) and blob: workers may
-// run, and nothing may be fetched, so code here cannot load or send anything anywhere, not even to its own server. The
-// page hands over d3 and linkedom as text with the port, once.
+// The code frame, where run_js runs the model's JavaScript. It runs in <iframe sandbox="allow-scripts"> with an
+// opaque origin. Its CSP names no host at all. Only this inline script (by its hash) and blob: workers may run, and
+// nothing may be fetched over the network, so code here cannot load or send anything anywhere, not even to its own
+// server. The page sends d3 and linkedom as text together with the port, once.
 //
-// Each run gets a fresh classic worker made from a blob (it inherits the frame's policy): d3 and a small
-// virtual page (linkedom) as `document`, the model's code wrapped in an async function, and console captured.
-// The worker reaches files, SQL, PDFs and the web only through fs, sql(), pdf and fetch(), which ask the page
-// over this frame's one port; what it writes (fs.writeFile) goes the same way, to be saved by the page.
-// The page enforces the time limit from outside: it asks this frame to cancel a run (the worker is terminated)
-// and replaces the frame if it stops answering. Everything sent back is bounded first.
+// Each run gets a new classic worker created from a blob (it inherits the frame's CSP). The worker contains d3, a
+// small virtual page (linkedom) as `document`, the model's code wrapped in an async function, and console capture.
+// The worker reaches files, SQL, documents and the web only through fs, sql(), digpdf and fetch(), which send
+// requests to the page over this frame's single port. Files it writes (fs.writeFile) go the same way, and the page
+// saves them. The page enforces the time limit from outside. It tells this frame to cancel a run (the worker is
+// terminated), and replaces the frame if the frame stops responding. Everything sent back is truncated to a limit
+// first.
 //
-// The frame also reads web pages for read_url, as a fixed job of its own: a worker with linkedom and the page's
-// core/readable.js and nothing else (no fs, sql or pdf), handed the page as data, never as code.
+// The frame also reads web pages for read_url, as a separate fixed task. A worker with linkedom and the page's
+// core/readable.js and nothing else (no fs, sql or digpdf) receives the web page as data, never as code.
 "use strict";
 
 (() => {
-  // What one run may send back to the page, in characters: a million at most in all.
+  // Limits on what one run may send back to the page, in characters; at most a million in total.
   const MAX_VALUE = 400_000;
   const MAX_SVG = 400_000;
   const MAX_CONSOLE = 180_000;
   const MAX_ERROR = 20_000;
   const MAX_ASK = 1_000_000;
-  const MAX_WRITE = 25 * 1024 * 1024; // the bytes of one fs.writeFile (the page holds a call to 25 MiB in all)
+  const MAX_WRITE = 25 * 1024 * 1024; // bytes of one fs.writeFile (one run_js call may write 25 MiB in total)
   const MAX_SQL_FILES = 100;
-  const MAX_TEXT = 1_000_000; // the text of a read page (the tool result keeps far less)
-  const MAX_TITLE = 300;
 
-  // Runs in the worker, before the model's code (after d3, which the page sent). Its names start with __ so they
-  // stay out of the code's way; fs, sql, pdf, d3, document, window and DOMParser are what the code is
-  // promised.
+  // Runs in the worker before the model's code (after d3, which the page sent). Its names start with __ so they do
+  // not collide with names in the code. fs, sql, digpdf, d3, document, window and DOMParser are the globals the code
+  // can rely on.
   const PRELUDE = `const __show = (value, indent) => {
   if (typeof value === "string") return value;
   if (value instanceof Error) { // its message first: Firefox's stack holds only where it was thrown
@@ -102,9 +101,9 @@ const sql = (query, options) => {
   if (files !== undefined && !Array.isArray(files)) throw new TypeError("sql()'s files is a list of file names.");
   return __ask("sql", { query: String(query), ...(files ? { files: files.map(String) } : {}) });
 };
-const pdf = Object.freeze({ html: (name) => __ask("pdf", { name: String(name) }) });
+const digpdf = Object.freeze({ html: (name) => __ask("doc", { name: String(name) }) });
 // The web: fetch(), XMLHttpRequest and import("https://…") hand their requests to the page (frames/netshim.js),
-// which passes them to the web relay while the person has the web on.
+// which passes them to the web relay for a site the session may reach.
 const __net = __installNet(self, (request) => __ask("net", { url: request.url, method: request.method,
   headers: JSON.stringify(request.headers || {}), ...(request.body ? { bytes: request.body } : {}) }, request.body ? [request.body] : []));
 const __encode = (value) => {
@@ -130,7 +129,8 @@ const __main = async () => {
 __main().then((value) => postMessage({ type: "done", ...__encode(value) }),
   (error) => postMessage({ type: "done", error: error instanceof Error ? __show(error) : "Uncaught " + __show(error) }));`;
 
-  // A worker that reads one page: the page arrives as a message, and only its text and title go back.
+  // A worker that reads one web page. The page arrives as a message; only its title, its text and whether it has
+  // scripts are sent back to the page (finish).
   const READER = `addEventListener("message", async ({ data }) => {
   try {
     const { DOMParser } = await import(URL.createObjectURL(new Blob([__linkedom], { type: "text/javascript" })));
@@ -142,19 +142,19 @@ __main().then((value) => postMessage({ type: "done", ...__encode(value) }),
 }, { once: true });`;
 
   let port = null;
-  let head = ""; // d3, linkedom (as text) and the prelude: what comes before the model's code in every worker
-  let reader = ""; // linkedom, core/readable.js (as text) and READER: the whole source of a page reader
+  let head = ""; // d3, linkedom (as text) and the prelude, which precede the model's code in every worker
+  let reader = ""; // linkedom, core/readable.js (as text) and READER: the complete source of a page reader
   let OFFSET = 0; // the code's first line is the line after the head
   /** The run in progress. @type {{job: number, worker: Worker, url: string, lines: number, log: string[], kept: number, dropped: number} | null} */
   let active = null;
 
-  /** Line numbers in the worker's source, as the model wrote them; lines of the runner itself are left out. */
+  /** Converts line numbers in the worker's source to those of the model's code; omits the runner's stack lines. */
   function relabel(run, text) {
     const lines = String(text).replace(/blob:[^\s)]*?:(\d+):(\d+)/g, (_, line, column) => {
       const own = Number(line) - OFFSET;
       return own >= 1 && own <= run.lines ? `line ${own}:${column}` : "runner";
     }).split("\n");
-    // The message stays whole (a DuckDB error spans lines); of the stack, only the code's own lines.
+    // The message is kept whole (a DuckDB error spans several lines); of the stack, only lines in the model's code.
     return lines.filter((line) => !/^\s*at\s/.test(line) || line.includes("line ")).join("\n");
   }
 
@@ -165,7 +165,7 @@ __main().then((value) => postMessage({ type: "done", ...__encode(value) }),
   function start(job, code) {
     end();
     const lines = code.split("\n").length;
-    // (its import( calls are __import( already: the page rewrote them, scan.js)
+    // (the page has already rewritten its import( calls to __import(, scan.js)
     const url = URL.createObjectURL(new Blob([`${head}\n${code}\n${EPILOGUE}`], { type: "text/javascript" }));
     const run = { job, worker: new Worker(url), url, lines, log: [], kept: 0, dropped: 0 };
     active = run;
@@ -204,18 +204,18 @@ __main().then((value) => postMessage({ type: "done", ...__encode(value) }),
       run.dropped += text.length;
       return;
     }
-    run.log.push(text.slice(0, room)); // a line too long keeps its start
+    run.log.push(text.slice(0, room)); // a line that is too long is truncated
     run.dropped += Math.max(0, text.length - room);
     run.kept += Math.min(text.length, room) + 1;
   }
 
-  // What each request may carry: these string fields, these optional ones, and nothing else (and a write or a web
-  // request its bytes, a query its files).
-  const FIELDS = { readdir: [], readFile: ["name"], writeFile: ["name"], sql: ["query"], pdf: ["name"],
+  // The fields each request may contain: these string fields, these optional ones, and nothing else (plus bytes for
+  // a write or a web request, and files for a query).
+  const FIELDS = { readdir: [], readFile: ["name"], writeFile: ["name"], sql: ["query"], doc: ["name"],
     net: ["url", "method", "headers"] };
   const OPTIONAL = { readdir: ["name"] };
 
-  /** Pass a request on to the page as a new message holding only its expected, bounded fields. */
+  /** Forwards a request to the page as a new message that contains only its expected, size-limited fields. */
   function ask(run, data) {
     if (!Number.isInteger(data.n)) return;
     const op = typeof data.op === "string" && Object.hasOwn(FIELDS, data.op) ? data.op : null; // a string, never coerced
@@ -259,7 +259,7 @@ __main().then((value) => postMessage({ type: "done", ...__encode(value) }),
     port.postMessage({ type: "ask", job: run.job, n: data.n, op, args }, args.bytes ? [args.bytes] : []);
   }
 
-  /** End the run with what it gave (or its error, or nothing if it was cancelled), and say so to the page. */
+  /** Ends the run and sends its result to the page (its value or error, or nothing if it was cancelled). */
   function finish(run, data) {
     if (active !== run) return;
     end();
@@ -269,8 +269,9 @@ __main().then((value) => postMessage({ type: "done", ...__encode(value) }),
     if (typeof data.value === "string") out.value = cut(data.value, MAX_VALUE);
     if (data.read && typeof data.read === "object") {
       const text = typeof data.read.text === "string" ? data.read.text : "";
-      out.read = { title: typeof data.read.title === "string" ? data.read.title.slice(0, MAX_TITLE) : "",
-        text: text.slice(0, MAX_TEXT), chars: text.length };
+      // not truncated here: the tool truncates the page's text and title after removing any credentials in them
+      out.read = { title: typeof data.read.title === "string" ? data.read.title : "", text, chars: text.length,
+        scripts: data.read.scripts === true };
     }
     if (typeof data.svg === "string") {
       if (data.svg.length <= MAX_SVG) out.svg = data.svg;
@@ -288,7 +289,7 @@ __main().then((value) => postMessage({ type: "done", ...__encode(value) }),
   }
 
   addEventListener("message", (event) => {
-    // Only the page that made this frame, and only once.
+    // Accepts the hello message only from the page that created this frame, and only once.
     const hello = event.data;
     if (port || event.source !== parent || hello?.type !== "hello" || !event.ports[0]) return;
     if (typeof hello.d3 !== "string" || typeof hello.linkedom !== "string" || typeof hello.readable !== "string"
@@ -306,7 +307,7 @@ __main().then((value) => postMessage({ type: "done", ...__encode(value) }),
       else if (data.type === "answer" && active?.job === data.job) {
         const value = data.value;
         active.worker.postMessage(typeof data.error === "string" ? { n: data.n, error: data.error } : { n: data.n, value },
-          value instanceof Uint8Array ? [value.buffer] : []); // a file's bytes are handed over, not copied
+          value instanceof Uint8Array ? [value.buffer] : []); // a file's bytes are transferred, not copied
       }
     };
     port.postMessage({ type: "ready" });

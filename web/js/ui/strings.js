@@ -1,18 +1,45 @@
 // @ts-check
-/** Every piece of text the interface shows, in one place, so the interface can be translated. */
+/** Formats a date and time in the browser's language and time zone. */
+const DATE_TIME = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
+const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const TIME = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+
+/** Every text the interface shows, in one place so that the interface can be translated. */
 export const text = Object.freeze({
-  // the page's name (site.json, else its default in server/serve.mjs, which puts it on <html>)
+  // the page's name (from site.json, else the default in server/serve.mjs, which sets it on <html>)
   appName: document.documentElement.dataset.name ?? "",
 
   // The rail
   sessions: "Sessions",
   newSession: "New session",
   noSessions: "No sessions yet",
+  searchSessions: "Search sessions",
+  searching: "Searching…",
+  /** @param {number} pct */
+  searchDownloading: (pct) => `Downloading search model (${pct}%)…`,
+  searchStarting: "Starting search model…",
+  retry: "Retry",
+  /** @param {import("../search/sessions.js").Progress | null} progress */
+  searchIndexing: (progress) => {
+    if (!progress) return "Indexing files…";
+    const { file, done, total, queued } = progress;
+    return (total > 1 ? `Indexing ${file} (${done} / ${total})…` : `Indexing ${file}…`)
+      + (queued > 0 ? ` · ${queued} more ${queued === 1 ? "file" : "files"}` : "");
+  },
+  noHits: "Nothing found",
+  inMessage: "Message",
+  clearSearch: "Clear search",
+  /** @param {number} n */
+  searchHitsCount: (n) => (n === 1 ? "1 match" : `${n} matches`),
   periodToday: "Today",
   periodYesterday: "Yesterday",
   periodWeek: "Previous 7 days",
   periodOlder: "Older",
   untitled: "New session",
+  /** @param {string} when */
+  sessionStarted: (when) => `Started: ${when}`,
+  /** @param {string} when */
+  sessionUpdated: (when) => `Updated: ${when}`,
   sessionActions: "Session actions",
   rename: "Rename",
   renameLabel: "New name for the session",
@@ -29,7 +56,7 @@ export const text = Object.freeze({
   /** @param {number} seconds */
   thoughtFor: (seconds) => `Thought for ${seconds} s`,
   thought: "Thought",
-  messagePlaceholder: "A task or a question…",
+  messagePlaceholder: "Ask a question or give a task…",
   messageLabel: "Message",
   send: "Send",
   stop: "Stop",
@@ -37,9 +64,9 @@ export const text = Object.freeze({
   you: "You",
   assistant: "Agent",
   thinkingNow: "Thinking…",
-  /** What a tool is called on its card. @type {Record<string, string>} */
+  /** The name shown for each tool on its card. @type {Record<string, string>} */
   toolNames: { run_js: "JavaScript", read_file: "read_file", write_file: "write_file", edit_file: "edit_file", run_app: "run_app",
-    view_image: "view_image", fetch_url: "fetch_url", read_url: "read_url", open_page: "open_page", sessions: "sessions" },
+    view_image: "view_image", fetch_url: "fetch_url", read_url: "read_url", show_file: "show_file", open_page: "open_page", sessions: "sessions" },
   /** @param {string} name */
   toolWriting: (name) => `Writing ${name}…`,
   /** @param {string} name */
@@ -51,9 +78,16 @@ export const text = Object.freeze({
     : `Ran ${name} · ${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)} s`),
   /** @param {string} name */
   toolFailed: (name) => `${name} failed`,
+  openPageFailed: (target) => (target ? `Could not open ${target}` : "Could not open the page"),
   toolStopped: "Stopped",
   /** @param {string} name */
   toolNotRun: (name) => `${name} has not run yet`,
+  /**
+   * Consecutive calls collapsed into one line: the count, the headline (of the running call, else the latest), and the
+   * numbers of failed and stopped calls (each omitted when 0).
+   * @param {number} count @param {string} latest @param {number} failed @param {number} stopped
+   */
+  toolGroup: (count, latest, failed, stopped) => `${count} calls · ${latest}${failed ? ` · ${failed} failed` : ""}${stopped ? ` · ${stopped} stopped` : ""}`,
   toolCode: "Code",
   toolValue: "Returned",
   toolConsole: "Console",
@@ -65,10 +99,41 @@ export const text = Object.freeze({
   imageLink: (alt) => `Image: ${alt || "untitled"}`,
   copy: "Copy",
   copied: "Copied",
+  /** @param {number} ms since 1970 */
+  dateTime: (ms) => DATE_TIME.format(ms),
+  /** @param {number} ms since 1970 */
+  date: (ms) => DATE.format(ms),
+  /** @param {number} ms since 1970 */
+  time: (ms) => TIME.format(ms),
+  /**
+   * How long before `now` a time was (ms since 1970), in whole minutes, hours, days (under 30), months of 30 days
+   * (under 12) or years of 365 days. @param {number} ms @param {number} now
+   */
+  relativeTime: (ms, now) => {
+    const s = Math.floor((now - ms) / 1000);
+    if (!(s >= 60)) return "just now"; // also for a time later than now
+    const m = Math.floor(s / 60);
+    if (m < 60) return m === 1 ? "1 min" : `${m} mins`;
+    const h = Math.floor(m / 60);
+    if (h < 24) return h === 1 ? "1 hour" : `${h} hours`;
+    const d = Math.floor(h / 24);
+    if (d < 30) return d === 1 ? "1 day" : `${d} days`;
+    const mo = Math.floor(d / 30);
+    if (mo < 12) return mo === 1 ? "1 month" : `${mo} months`;
+    const y = Math.max(1, Math.floor(d / 365));
+    return y === 1 ? "1 year" : `${y} years`;
+  },
   writing: "The agent is writing…",
+  askScripts: "Allow page scripts in this session?",
+  askScriptsNote: "Interactive pages follow Web access, but can still contact external sites via browser navigation. Keep Off for sensitive data — static reports and agent calculations still work.",
+  permissionsAgent: "Agent",
+  permissionsPages: "Interactive pages",
+  webAccessNote: "Choose when the agent must ask before contacting a website.",
+  othersNote: "Let the agent read messages and files from your other sessions.",
+  scriptsNote: "Run interactive HTML and web pages. Page loads follow Web access, but browser navigation can still contact external sites — keep Off for sensitive data.",
+  scriptsAllowed: "Page scripts is set to On.",
 
-  // What went wrong, and the way forward
-  // What a call did with files
+  // Files a call read or wrote
   toolFiles: "Files",
   /** @param {string} name */
   wroteFile: (name) => `Wrote ${name}`,
@@ -78,24 +143,49 @@ export const text = Object.freeze({
   moreFiles: (count) => `and ${count} more`,
   // Web pages (fetch_url)
   fetchWriting: "Writing a web address…",
-  fetchQueued: "Waiting to fetch a page…",
+  fetchQueued: "Waiting to fetch…",
   /** @param {string} host */
-  fetching: (host) => `Fetching ${host}…`,
+  fetching: (host) => (host ? `Fetching from ${host}…` : "Fetching…"),
   /** @param {string} host @param {number | undefined} status */
-  fetched: (host, status) => (status && status >= 400 ? `Fetched ${host} (${status})` : `Fetched ${host}`),
+  fetched: (host, status) => `${host ? `Fetched from ${host}` : "Fetched"}${status && status >= 400 ? ` (${status})` : ""}`,
   /** @param {string} host */
-  fetchRedirected: (host) => `${host} sent the request to another site`,
+  fetchRedirected: (host) => (host ? `${host} redirected` : "Redirected"),
   /** @param {string} host */
   /** @param {string} host @param {number} [status] */
-  fetchFailed: (host, status) => `${host ? `Could not fetch ${host}` : "Could not fetch the page"}${status ? ` (${status})` : ""}`,
-  fetchNotRun: "The page has not been fetched yet",
+  fetchFailed: (host, status) => `${host ? `Could not fetch from ${host}` : "Could not fetch the URL"}${status ? ` (${status})` : ""}`,
+  fetchNotRun: "Not fetched yet",
   fetchAddress: "Address",
   fetchFrom: "Fetched from",
-  fetchGot: "What the model got",
+  fetchGot: "Returned text",
   fetchNothing: "(no text)",
-  fetchSentOn: "Redirect destination",
-  fetchStyles: "Stylesheets fetched with it",
-  fetchStylesMissed: "Stylesheets not fetched",
+  fetchSentOn: "Redirected to",
+  fetchStyles: "Loaded stylesheets",
+  fetchStylesMissed: "Stylesheets unavailable",
+
+  // The document panel
+  docReading: "Reading document…",
+  docVisualUnavailable: "Visual cannot be shown here.",
+  /** @param {number} n */
+  docPage: (n) => `Page ${n}`,
+  /** @param {number} n */
+  docSlide: (n) => `Slide ${n}`,
+  /** @param {string} path @param {string} msg */
+  docError: (path, msg) => `${path} could not be shown: ${msg}`,
+  docSheets: "Sheets",
+  docSlideNav: "Slide navigation",
+  docSlidePrevious: "Previous slide",
+  docSlideNext: "Next slide",
+  docSlidePick: "Slide",
+  /** @param {number} at @param {number} all */
+  docSlideAt: (at, all) => `${at} / ${all}`,
+  /** @param {number} n @param {string} title @param {boolean} hidden */
+  docSlideOption: (n, title, hidden) => (title ? `${n}. ${title}` : hidden ? `Slide ${n} (hidden)` : `Slide ${n}`),
+  docNoSlides: "This presentation has no slides.",
+  docUnreadableSlides: "Could not read this presentation.",
+  docUnreadableSheets: "Could not read this spreadsheet.",
+  docUnreadable: "Could not read this document.",
+  /** @param {string} path */
+  citeMissing: (path) => `${path} is not in this session.`,
 
   // Files
   attachFiles: "Attach files",

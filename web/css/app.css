@@ -1,7 +1,7 @@
 @layer tokens, base, components, utilities;
 
-/* Colours are defined once with light-dark(): the page's colour-scheme picks the side. The system decides
-   unless someone chose a theme (data-theme on <html>, set by theme.js before anything is drawn). */
+/* Colours are defined once with light-dark(); the page's color-scheme selects the light or the dark value. The system
+   setting applies unless the user chose a theme (data-theme on <html>, set by theme.js before anything is rendered). */
 @layer tokens {
   :root {
     color-scheme: light dark;
@@ -48,6 +48,9 @@
     --error-bg: light-dark(#fdeceb, #3c1815);
     --error-text: light-dark(#8e1d14, #ffb0a6);
     --ok: light-dark(#2e7a4c, #7fd3a0);
+    --granted: light-dark(#2563eb, #60a5fa); /* a permission that is on (Permissions) */
+    --granted-glow: light-dark(rgb(37 99 235 / 0.28), rgb(96 165 250 / 0.34)); /* behind its icon on the button */
+    --granted-tint: light-dark(#eff4fe, #2c3642); /* the selected On choice (--granted over --surface) */
     --shadow-s: 0 1px 2px light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.35));
     --shadow: 0 6px 24px light-dark(rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.45)), 0 1px 3px light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.35));
     --shadow-l: 0 18px 48px light-dark(rgb(0 0 0 / 0.14), rgb(0 0 0 / 0.6)), 0 2px 6px light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.4));
@@ -74,7 +77,7 @@
   a { color: var(--accent); }
   button, input, select, textarea { font: inherit; color: inherit; }
   button { cursor: pointer; }
-  button:disabled { cursor: default; }
+  button:disabled, button[aria-disabled="true"] { cursor: default; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   ::selection { background: var(--accent-soft); }
   [hidden] { display: none !important; }
@@ -152,7 +155,7 @@
   .shell.rail-collapsed { grid-template-columns: 0 minmax(0, 1fr); }
   .rail-collapsed .rail { visibility: hidden; border-right-width: 0; }
 
-  .rail { background: var(--rail-bg); border-right: 1px solid var(--line); min-height: 0; display: flex; overflow: hidden; }
+  .rail { background: var(--rail-bg); border-right: 1px solid var(--line); min-height: 0; display: flex; overflow: clip; } /* clip, so focus cannot scroll the rail (its inner part is as wide as the rail including its border) */
   .rail-backdrop { display: none; }
   .rail-inner { display: flex; flex-direction: column; width: var(--rail-width); flex: none; min-height: 0; }
   .rail-top { padding: var(--space-4) var(--space-3) var(--space-2); display: grid; gap: var(--space-3); }
@@ -166,11 +169,13 @@
     border: 1px solid var(--line-strong); background: var(--surface); box-shadow: var(--shadow-s);
     transition: background var(--fast) var(--ease);
   }
-  .rail-new:hover { background: var(--hover); }
+  .rail-new:hover, .rail-search-open:hover { background: var(--hover); }
   .rail-sessions { flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--space-2) var(--space-3); }
   .rail-group ul { list-style: none; margin: 0; padding: 0; }
   .rail-period { font-size: 0.6875rem; font-weight: 650; text-transform: uppercase; letter-spacing: 0.06em; color: var(--faint); margin: var(--space-5) var(--space-3) var(--space-1); }
   .rail-empty { color: var(--muted); font-size: 0.875rem; padding: var(--space-3); }
+  .rail-failed { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); overflow-wrap: anywhere; }
+  .rail-failed p { margin: 0; }
   .rail-item { position: relative; display: flex; align-items: center; border-radius: var(--radius-s); transition: background var(--fast) var(--ease); }
   .rail-item:hover { background: var(--hover); }
   .rail-item.is-current { background: var(--active); }
@@ -179,12 +184,20 @@
     color: inherit; text-decoration: none; font-size: 0.9375rem;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: var(--radius-s);
   }
-  .rail-more {
+  .rail-more, .ui-file-more { /* ⋯ of a session (and of a file in the file list, layout.css) */
     border: 0; background: transparent; color: var(--muted);
     padding: var(--space-1) var(--space-2); border-radius: var(--radius-s); display: grid; place-items: center; opacity: 0;
   }
   .rail-item:hover .rail-more, .rail-item.is-current .rail-more, .rail-more:focus-visible, .rail-more[aria-expanded="true"] { opacity: 1; }
-  .rail-more:hover { color: var(--text); }
+  .rail-more:hover, .ui-file-more:hover { color: var(--text); }
+  .rail-search { position: relative; display: block; }
+  .rail-search-field .icon { position: absolute; left: 0.75rem; top: 50%; transform: translateY(-50%); width: 1rem; height: 1rem; color: var(--faint); pointer-events: none; }
+  .rail-search .search { padding-top: 0.4375rem; padding-bottom: 0.4375rem; font-size: 0.9375rem; }
+  .rail-hits { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: grid; gap: 2px; }
+  .rail-hit { flex: 1; min-width: 0; display: grid; gap: 2px; padding: var(--space-2) var(--space-3); color: inherit; text-decoration: none; border-radius: var(--radius-s); }
+  .rail-hit-title { font-size: 0.9375rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rail-hit-where { font-size: 0.75rem; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rail-hit-text { font-size: 0.8125rem; color: var(--muted); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 
   .member { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); }
 
@@ -242,7 +255,7 @@
   @keyframes rise { from { opacity: 0; transform: translate(-50%, 6px); } }
 
   /* The empty session */
-  /* in the middle of the session's space, up and down */
+  /* centred vertically in the session's space */
   .empty { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; align-items: center;
     padding: var(--space-5); text-align: center; }
   .empty-title { font-size: 1.875rem; font-weight: 650; letter-spacing: -0.025em; margin-bottom: var(--space-2); }
@@ -278,26 +291,29 @@
   .answer-copy:hover { background: var(--hover); color: var(--text); }
 
   .thinking, .tool { margin: 0 0 var(--space-3); font-size: 0.875rem; color: var(--muted); }
-  .thinking summary, .tool summary {
+  .thinking > summary, .tool > summary {
     cursor: pointer; width: fit-content; padding: 0.1875rem var(--space-2); border-radius: var(--radius-s);
     list-style: none; display: flex; align-items: center; gap: var(--space-1);
   }
-  .thinking summary::-webkit-details-marker, .tool summary::-webkit-details-marker { display: none; }
-  .thinking summary::after, .tool summary::after { content: "›"; transition: transform var(--fast) var(--ease); }
-  .thinking[open] summary::after, .tool[open] summary::after { transform: rotate(90deg); }
-  .thinking summary:hover, .tool summary:hover { background: var(--hover); }
-  .thinking.is-live summary::before, .tool summary::before {
+  .thinking > summary::-webkit-details-marker, .tool > summary::-webkit-details-marker { display: none; }
+  .thinking > summary::after, .tool > summary::after { content: "›"; transition: transform var(--fast) var(--ease); }
+  .thinking[open] > summary::after, .tool[open] > summary::after { transform: rotate(90deg); }
+  .thinking > summary:hover, .tool > summary:hover { background: var(--hover); }
+  .thinking.is-live > summary::before, .tool > summary::before {
     content: ""; width: 0.4375rem; height: 0.4375rem; border-radius: 50%; background: var(--accent);
     animation: breathe 1.2s ease-in-out infinite; flex: none;
   }
-  /* A tool card says where its call is: running (breathing), done, failed, or waiting and stopped (a ring). */
-  .tool.is-done summary::before { background: var(--ok); animation: none; }
-  .tool.is-failed summary::before { background: var(--danger); animation: none; }
-  .tool.is-failed summary { color: var(--error-text); }
-  .tool.is-waiting summary::before, .tool.is-stopped summary::before {
+  /* A tool card's dot shows its call's state: running (pulsing), done, failed, or waiting and stopped (a ring). */
+  .tool.is-done > summary::before { background: var(--ok); animation: none; }
+  .tool.is-failed > summary::before { background: var(--danger); animation: none; }
+  .tool.is-failed > summary { color: var(--error-text); }
+  .tool.is-waiting > summary::before, .tool.is-stopped > summary::before {
     background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); animation: none;
   }
-  .tool.is-waiting summary::before { animation: breathe 1.2s ease-in-out infinite; }
+  .tool.is-waiting > summary::before { animation: breathe 1.2s ease-in-out infinite; }
+  /* A group of calls: its cards below its summary, indented like a card's sections. */
+  .ui-group-body { margin: var(--space-2) 0 0 var(--space-2); }
+  .ui-group-body > :last-child { margin-bottom: 0; }
   @keyframes breathe { 50% { opacity: 0.25; transform: scale(0.7); } }
   .thinking-text { white-space: pre-wrap; border-left: 2px solid var(--line-strong); padding: var(--space-1) var(--space-3); margin: var(--space-2) 0 0 var(--space-2); }
   .tool-section { margin: var(--space-2) 0 0 var(--space-2); }
@@ -309,7 +325,8 @@
   }
   .tool-error-text pre { color: var(--error-text); background: var(--error-bg); }
 
-  /* A chart the code returned: an SVG drawn for paper (dark text on white), so it sits on white in both themes. */
+  /* A chart returned by the code is an SVG made for a white background (dark text on white), so it is shown on white
+     in both themes. */
   .tool-chart {
     display: block; max-width: 100%; height: auto; margin: 0 0 var(--space-4); padding: var(--space-3);
     background: #ffffff; border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-s);
@@ -355,6 +372,19 @@
     padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4); margin-bottom: var(--space-2); font-size: 0.9375rem;
   }
   .notice-inline span { flex: 1; min-width: 12rem; }
+  /* The slash commands that match the start of the typed text, above the message box. */
+  .composer { position: relative; }
+  .composer-commands { position: absolute; left: 0; right: 0; bottom: calc(100% + var(--space-1)); z-index: 5;
+    display: flex; flex-direction: column; gap: 2px; padding: var(--space-1); max-height: 50vh; overflow-y: auto;
+    background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: var(--shadow); }
+  .composer-commands[hidden] { display: none; }
+  .composer-command { display: flex; align-items: baseline; gap: var(--space-3); padding: 6px 10px; border-radius: var(--radius-s);
+    cursor: pointer; font-size: 0.9375rem; }
+  .composer-command:hover { background: var(--hover); }
+  .composer-command[aria-selected="true"] { background: var(--active); }
+  .composer-command-name { flex: none; font-family: var(--font-mono); font-size: 0.875rem; display: inline-flex; gap: var(--space-2); }
+  .composer-command-alias { color: var(--muted); }
+  .composer-command-description { min-width: 0; color: var(--muted); }
   .composer-box {
     display: flex; flex-direction: column; gap: var(--space-1);
     background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-xl);
@@ -385,7 +415,7 @@
   .attach:not(:disabled):hover { background: var(--hover); color: var(--text); }
   .attach:disabled { opacity: 0.4; }
 
-  /* Files: chips under the box and on sent messages, the button in the header, and the panel */
+  /* Files: chips under the message box and on sent messages, the button in the header, and the panel */
   .composer-chips, .message-files { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-2); }
 
   .message-files { justify-content: flex-end; max-width: min(85%, 36rem); }
@@ -413,7 +443,7 @@
   .files-toggle:hover, .files-toggle[aria-expanded="true"] { background: var(--hover); color: var(--text); }
   .files-toggle .icon { width: 1.125rem; height: 1.125rem; }
   .session-view { position: relative; overflow: clip; } /* the closed files panel waits beyond its right edge */
-  /* The session and, beside it on a wide screen, a file it opened (over it on a narrow one) */
+  /* The session and a file opened from it: beside the session on a wide screen, over it on a narrow one */
   .workspace { display: flex; flex: 1; min-height: 0; }
   .workspace[hidden] { display: none; }
   .workspace > .session-view { flex: 1; min-width: 0; }
@@ -423,7 +453,7 @@
   }
   .viewer[hidden] { display: none; }
 
-  .viewer-frame { flex: 1; width: 100%; border: 0; background: #fff; } /* a page is paper, in both themes */
+  .viewer-frame { flex: 1; width: 100%; border: 0; background: #fff; } /* a page has a white background in both themes */
   .viewer-text { margin: 0; padding: var(--space-4); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.8125rem; }
   .viewer-markdown { padding: var(--space-4); overflow-wrap: anywhere; }
   .tool-files { margin: 0; padding-left: var(--space-4); font-size: 0.8125rem; }
@@ -434,11 +464,10 @@
   }
   .report-line > span { flex: 1; min-width: 10rem; font-weight: 550; }
 
-  .session-view.is-dropping .scroll-area { outline: 2px dashed var(--accent); outline-offset: -8px; border-radius: var(--radius-xl); }
 
   .notice { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-4) var(--space-6); margin-bottom: var(--space-4); }
 
-  /* Dialogs: confirmations and the password change */
+  /* Dialogs: confirmations and the other modal dialogs */
   .dialog {
     border: 1px solid var(--line); border-radius: var(--radius-xl); padding: var(--space-6);
     width: min(26rem, calc(100% - 2rem)); background: var(--surface); color: var(--text); box-shadow: var(--shadow-l);
@@ -493,7 +522,7 @@
   .toast-error .icon { color: var(--danger); }
   .toast.is-leaving { opacity: 0; transform: translateY(6px); }
 
-  /* Below 960px a file shown covers the page rather than sharing it */
+  /* Below 960px a shown file covers the page instead of sharing it */
   @media (max-width: 959px) {
     .viewer { position: fixed; inset: 0; z-index: 45; border-left: 0; }
   }
@@ -510,10 +539,10 @@
     .rail-open .rail { transform: none; box-shadow: var(--shadow-l); }
     .rail-open .rail-backdrop { display: block; position: fixed; inset: 0; z-index: 39; background: rgb(0 0 0 / 0.35); }
 
-    .files-toggle .files-label { display: none; } /* the icon and the count stay */
+    .files-toggle .files-label { display: none; } /* the icon and the count remain visible */
     .session-header, .dock { padding-inline: var(--space-3); }
     .transcript { padding-inline: var(--space-3); }
-    .rail-more { opacity: 1; }
+    .rail-more, .ui-file-more { opacity: 1; }
     .empty { padding-inline: var(--space-3); }
 
     .panel, .card { padding: var(--space-4); }

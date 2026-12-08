@@ -2,17 +2,17 @@
 <meta charset="utf-8">
 <title>app</title>
 <script>
-// The app frame: where an HTML file the agent made runs, scripts and all. It sits in
-// <iframe sandbox="allow-scripts allow-forms"> with no origin of its own (it cannot reach the page's storage),
-// and its policy (server/serve.mjs) lets it load and send nothing by itself: what it asks of the web, and of the
-// session's files by relative address, goes to the page as messages (frames/netshim.js). The page sends the app's HTML
-// once; this frame writes it into itself with a small harness first, which reports console output, errors and
-// blocked loads to the page, and runs the agent's test script on request.
+// The app frame, which runs an HTML file that the agent created, including its scripts. It runs in
+// <iframe sandbox="allow-scripts allow-forms"> with an opaque origin (it cannot access the page's storage), and its
+// CSP (server/serve.mjs) blocks all direct network requests. Its requests to the web, and to the session's files by
+// relative URL, are sent to the page as messages (frames/netshim.js). The page sends the app's HTML once. This frame
+// writes the HTML into its own document, preceded by a small harness, which reports console output, errors and
+// blocked loads to the page and runs the agent's test script on request.
 "use strict";
-// The browser's own objects the harness and frames/netshim.js use while the app runs. A classic script of the app may
-// declare one of these names at its top level (`const URL = "https://…"`, `class Map`), which hides the browser's
-// object from every script of the page: the relay's fetch() then failed. The harness takes them as parameters, the
-// browser's own, before any script of the app runs.
+// The built-in browser objects that the harness and frames/netshim.js use while the app runs. A classic script of the
+// app may declare one of these names at its top level (`const URL = "https://…"`, `class Map`), which hides the
+// built-in object from every script of the page; fetch() through the relay then failed. The harness receives the
+// built-in objects as parameters before any script of the app runs.
 const NATIVES = ["URL", "URLSearchParams", "Map", "Set", "WeakMap", "WeakSet", "Promise", "Blob", "File", "FileReader",
   "FormData", "Image", "Node", "Element", "HTMLElement", "Text", "Event", "CustomEvent", "KeyboardEvent", "MouseEvent",
   "PointerEvent", "Headers", "Request", "Response", "ReadableStream", "TextEncoder", "TextDecoder", "Object", "Array",
@@ -74,7 +74,7 @@ ${net.replace(/<\/script/gi, "<\\/script")}
   const shim = ${JSON.stringify(net).replace(/</g, "\\u003c")}; // for the app's workers
   // The web: every request the app makes by address (fetch, XMLHttpRequest, import(), and what it loads: scripts,
   // styles, pictures, sound, fonts, workers) is handed to the page, which passes it to the web relay while the
-  // person has the web on (frames/netshim.js). Nothing else can leave this frame: its policy forbids it.
+  // site is one the session may reach (frames/netshim.js). Nothing else can leave this frame: its policy forbids it.
   const waiting = new Map();
   let asked = 0;
   addEventListener("message", ({ data, source }) => {
@@ -187,6 +187,9 @@ ${net.replace(/<\/script/gi, "<\\/script")}
   // Leaving the page (location.href = …, location.assign): the page says so as it goes (the page then opens the
   // address for the person, or reports it during a test).
   addEventListener("beforeunload", () => send({ type: "leaving" }));
+  // A drag that starts in the page: the page around it takes nothing dropped from it as the person's files.
+  addEventListener("dragstart", (e) => setTimeout(() => { if (!e.defaultPrevented) send({ type: "drag", on: true }); }), true);
+  addEventListener("dragend", () => send({ type: "drag", on: false }), true);
   let asserts = 0; // the checks a test made: a test with none only ran
   let failures = []; // the checks that failed (counted even if the script caught the error)
   const getContext = HTMLCanvasElement.prototype.getContext;
@@ -373,10 +376,10 @@ addEventListener("message", async ({ data, source }) => {
   if (source !== parent || typeof data?.html !== "string" || typeof data.net !== "string") return;
   let source_ = data.html;
   {
-    // What the HTML names by address (scripts, modules, styles, pictures) is loaded first, through the relay or (a
-    // relative address) from the session's files, and named by blob: addresses, so it works and its scripts keep their
-    // order. With the web off, only the session's files load; the rest fails as a blocked load.
-    (0, eval)(data.net); // frames/netshim.js: __installNet, __rewritePage and the rest
+    // The resources the HTML names by URL (scripts, modules, styles, images) are loaded first, through the relay or,
+    // for a relative URL, from the session's files, and replaced with blob: URLs, so that they load and the scripts
+    // keep their order. A resource the session may not reach fails as a blocked load.
+    (0, eval)(data.net); // frames/netshim.js, which defines __installNet, __rewritePage and the other functions
     const waiting = new Map();
     let asked = 0;
     addEventListener("message", ({ data: answer, source: from }) => {
@@ -398,10 +401,10 @@ addEventListener("message", async ({ data, source }) => {
       parent.postMessage({ frameApp: 1, type: "console", level: "warn", text: "Loading what the page names by address failed: " + error.message }, "*");
     }
   }
-  // After a leading doctype (before it, the page would fall into quirks mode), on the same line, so the app's
-  // own line numbers stay as they are (unless what it names was rewritten above).
+  // The harness goes after a leading doctype (before it, the page would render in quirks mode) and on the same line,
+  // so the app's line numbers stay unchanged (unless __rewritePage changed the HTML above).
   const doctype = /^\s*<!doctype[^>]*>/i.exec(source_);
-  // a site's page (saved with its address as its base): the frame takes on its path (the harness)
+  // a site's page (saved with its URL as its base): the harness sets the frame's path to the page's path
   const site = /<base\b[^>]*\bhref\s*=\s*["']?(https?:\/\/[^"'\s>]+)/i.exec(source_);
   const harness = HARNESS(data.net, site ? site[1].replace(/&amp;/g, "&") : "", data.storage);
   const html = doctype ? doctype[0] + harness + source_.slice(doctype[0].length) : harness + source_;
@@ -409,7 +412,7 @@ addEventListener("message", async ({ data, source }) => {
   document.write(html);
   document.close();
 }, { once: true });
-// path: the app's own address (/frames/app/<its path in the session>), so relative addresses are those of its folder;
-// another path here means the app went to another page of the session.
+// path: the app's own URL path (/frames/app/<its path in the session>), so relative URLs resolve against its
+// directory. A different path here means the app navigated to another page of the session.
 parent.postMessage({ frameApp: 1, type: "ready", path: location.pathname }, "*");
 </script>

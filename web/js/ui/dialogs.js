@@ -1,20 +1,22 @@
 // @ts-check
 /**
- * One modal dialog for every "are you sure?": a title, an optional sentence, Cancel and a confirm button. The action runs on confirm; while it runs the button is disabled, and if it fails the
- * dialog stays open with the reason. Focus goes back where it was when the dialog closes.
+ * The modal dialog for every confirmation: a title, an optional sentence, Cancel and a confirm button. The action runs
+ * on confirm. While it runs, the confirm button is disabled; if it fails, the dialog stays open and shows the reason.
+ * When the dialog closes, focus returns to where it was.
  */
 
 import { el } from "./dom.js";
 import { text } from "./strings.js";
 
 /**
- * @param {HTMLElement} host where the dialog is attached
+ * @param {HTMLElement} host the element the dialog is appended to
  * @param {{title: string, body?: string, confirm: string, danger?: boolean,
  *          onConfirm: () => Promise<void>, explain?: (problem: unknown) => string | null,
  *          afterClose?: () => void, returnTo?: HTMLElement | null}} options
- *   explain: what to say when onConfirm fails, or null to close quietly (it handled the problem itself);
- *   returnTo: what gets focus back on close (default: what had it when the dialog opened)
- * @returns {HTMLDialogElement} already open
+ *   explain: returns the message to show when onConfirm fails, or null to close without a message (onConfirm handled
+ *   the problem itself); returnTo: the element that receives focus on close (default: the element that had focus
+ *   when the dialog opened)
+ * @returns {HTMLDialogElement} the dialog, already open
  */
 export function askDialog(host, { title, body, confirm, danger = false, onConfirm,
   explain = (problem) => (problem instanceof Error && problem.message) || text.failed(""), afterClose,
@@ -33,7 +35,7 @@ export function askDialog(host, { title, body, confirm, danger = false, onConfir
   const dialog = /** @type {HTMLDialogElement} */ (el("dialog", { class: "dialog", "aria-labelledby": titleId }, form));
 
   cancel.addEventListener("click", () => dialog.close());
-  dialog.addEventListener("click", (event) => { // a click beside the dialog (on its backdrop) cancels
+  dialog.addEventListener("click", (event) => { // a click outside the dialog (on its backdrop) cancels
     if (event.target === dialog) dialog.close();
   });
   dialog.addEventListener("close", () => {

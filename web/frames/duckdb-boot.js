@@ -1,16 +1,16 @@
-// The database frame: DuckDB for the sql() of run_js. It runs in <iframe sandbox="allow-scripts">, so it has
-// no origin of its own and no cookies, and its policy lets it load DuckDB's own files from its server and nothing
-// else. The page gives it one MessageChannel port, once, together with the exact names of the files it may
-// read. Before any query runs, DuckDB loads its Excel extension from its server, then allows those names only, turns
-// off every other file and network access, and locks its configuration so SQL cannot turn it back on.
+// The database frame, which runs DuckDB for the sql() of run_js. It runs in <iframe sandbox="allow-scripts">, so it
+// has an opaque origin and no cookies, and its CSP allows it to load DuckDB's own files from its server and nothing
+// else. The page sends it one MessageChannel port, once, together with the exact names of the files it may read.
+// Before any query runs, DuckDB loads its Excel extension from the server, then allows only those names, disables
+// all other file and network access, and locks its configuration so that SQL cannot enable it again.
 //
-// A job's files arrive as bytes with the first query that names them, and only they are registered while it
-// runs (the names the frame allows are the page's choice; it replaces the frame when they change). Each job
-// gets a fresh connection; a job that left tables, views or other objects behind is reported, and the page
-// replaces this frame, so nothing one job made is seen by the next.
+// A job's files arrive as bytes with the first query that names them, and only those files are registered while the
+// job runs (the page chooses which names the frame allows, and replaces the frame when they change). Each job gets
+// a new connection. A job that left tables, views or other objects behind is reported, and the page replaces this
+// frame, so the next job cannot see anything a previous job created.
 
 const MAX_ROWS = 100_000;
-const MAX_CHARS = 1_000_000; // the rows of one answer, as JSON: the ceiling on what crosses between frames
+const MAX_CHARS = 1_000_000; // the rows of one result, as JSON: the upper limit on what is sent between frames
 const vendor = (path) => new URL(`../vendor/${path}`, location.href).href;
 const quote = (text) => `'${String(text).replaceAll("'", "''")}'`;
 
@@ -19,7 +19,7 @@ let db = null;
 let conn = null;
 let job = null;
 let files = [];
-let broken = false; // a registration failed halfway: what DuckDB holds is not known, so the page replaces it
+let broken = false; // a registration failed partway; DuckDB's state is unknown, so the page replaces the frame
 
 async function open(names) {
   const duckdb = await import(vendor("duckdb/duckdb-browser.mjs"));
@@ -41,11 +41,11 @@ async function open(names) {
 }
 
 /**
- * A value as plain data, as ordinary code can use it: numbers rather than BigInt (which cannot be added to a
- * number), arrays and objects rather than Arrow lists and structs.
+ * Converts a value to plain data that ordinary code can use: numbers instead of BigInt (which cannot be added to a
+ * number), arrays and objects instead of Arrow lists and structs.
  */
 function plain(value) {
-  // A whole number beyond 2**53 has no exact JS number: it goes on as its digits, so IDs and totals never change.
+  // An integer beyond 2**53 has no exact JS number, so it is returned as its digits; IDs and totals stay exact.
   if (typeof value === "bigint") return Number.isSafeInteger(Number(value)) ? Number(value) : value.toString();
   if (value === null || typeof value !== "object" || value instanceof Date) return value;
   if (ArrayBuffer.isView(value)) return Array.from(/** @type {any} */ (value), plain);
@@ -54,19 +54,19 @@ function plain(value) {
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, plain(item)]));
 }
 
-/** A call's first query: a fresh connection. It counts as begun only once it is there. */
+/** On a call's first query, opens a new connection. The job counts as started only once the connection exists. */
 async function begin(id) {
   await finish();
   try {
     conn = await db.connect();
     job = id;
   } catch (error) {
-    await finish(); // a half-begun call leaves nothing behind
+    await finish(); // a partly started call leaves nothing behind
     throw error;
   }
 }
 
-/** Files a query brings that the job does not have yet; a name counts as had only once it is registered. */
+/** Registers the files sent with a query that the job lacks; a name is recorded only once it is registered. */
 async function add(given) {
   for (const [name, bytes] of Object.entries(given || {})) {
     if (files.includes(name)) continue;
@@ -80,8 +80,8 @@ async function add(given) {
   }
 }
 
-/** Close the job's connection and drop its files; true if it left nothing behind (a file that could not be
- * dropped counts: the page then replaces this frame, so no job's bytes are seen by the next). */
+/** Closes the job's connection and drops its files. Returns true if the job left nothing behind (a file that could
+ * not be dropped counts as left behind; the page then replaces this frame, so the next job cannot see its bytes). */
 async function finish() {
   if (conn) await conn.close();
   conn = null;
@@ -105,13 +105,13 @@ async function finish() {
   }
 }
 
-/** A decimal as a number: exact when it can be, else the nearest number (beyond 2**53 there is no exact one). */
+/** A decimal as a number: exact when possible, otherwise the nearest number (beyond 2**53 no exact one exists). */
 function decimal(big, scale) {
   const { util } = globalThis.Arrow;
   try {
     return util.bigNumToNumber(big, scale);
   } catch {
-    // bigNumToString gives the digits without the scale: put the decimal point in, then round to a number.
+    // bigNumToString returns the digits without the scale; insert the decimal point, then round to a number.
     const digits = util.bigNumToString(big);
     const sign = digits.startsWith("-") ? "-" : "";
     const whole = digits.slice(sign.length).padStart(scale + 1, "0");
@@ -124,8 +124,8 @@ async function query(text) {
   if (table.numRows > MAX_ROWS) {
     throw new Error(`The query returned ${table.numRows} rows; at most ${MAX_ROWS} can come back. Aggregate, or add a LIMIT.`);
   }
-  // Columns Arrow hands over in a form code cannot use as it is: dates and timestamps (milliseconds) go on as
-  // ISO text, as SQL prints them; decimals and 128-bit integers (a sum of integers is one) as numbers.
+  // Columns that Arrow returns in a form code cannot use directly. Dates and timestamps (milliseconds) are converted
+  // to ISO text, as SQL prints them; decimals and 128-bit integers (a sum of integers is one) to numbers.
   const { DataType } = globalThis.Arrow;
   const fix = table.schema.fields.flatMap((field) => {
     const type = field.type;
@@ -167,14 +167,14 @@ async function handle(data) {
 }
 
 addEventListener("message", (event) => {
-  // Only the page that made this frame, and only once.
+  // Accepts the hello message only from the page that created this frame, and only once.
   if (port || event.source !== parent || event.data?.type !== "hello" || !event.ports[0]) return;
   port = event.ports[0];
   let queue = open(event.data.names).then(
     () => port.postMessage({ type: "ready" }),
     (error) => port.postMessage({ type: "failed", error: error instanceof Error ? error.message : String(error) }));
   port.onmessage = ({ data }) => {
-    if (data?.type === "ping") port.postMessage({ type: "pong" }); // answered at once, even while a query runs
+    if (data?.type === "ping") port.postMessage({ type: "pong" }); // answered immediately, even while a query runs
     else queue = queue.then(() => handle(data)).catch(() => {});
   };
 });

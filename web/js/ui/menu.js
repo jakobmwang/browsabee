@@ -1,9 +1,9 @@
 // @ts-check
 /**
- * Pop-up menus: a button that opens a list of actions. One menu is open at a time across the page; a click
- * elsewhere closes it, arrow keys move through it, Tab leaves it, and the app's Escape handling closes it
- * (closeOpen). Choosing an item closes the menu and gives focus back to its button before the action runs, so a
- * dialog the action opens knows where focus returns.
+ * Pop-up menus, each a button that opens a list of actions. At most one menu on the page is open at a time. A click
+ * elsewhere closes it, arrow keys move through its items, Tab leaves it, and the app's Escape handling closes it
+ * (closeOpen). Choosing an item closes the menu and returns focus to its button before the action runs, so that a
+ * dialog opened by the action returns focus to that button.
  */
 
 import { el } from "./dom.js";
@@ -11,8 +11,8 @@ import { el } from "./dom.js";
 /** @typedef {[label: string, action: (() => void) | [string, () => void][], options?: {checked?: boolean}]} MenuEntry */
 
 /**
- * A menu's list of items. An entry with `checked` is one of a set of choices (a radio item); an entry with a list
- * instead of an action is a submenu: its items show under it when it is chosen.
+ * Builds a menu's list of items. An entry with `checked` is one of a set of choices (a radio item). An entry with a
+ * list instead of an action is a submenu, whose items are shown below it when it is chosen.
  * @param {MenuEntry[]} entries
  */
 export function menu(entries) {
@@ -44,8 +44,8 @@ export function menu(entries) {
 
 export class Menus {
   /**
-   * @param {AbortSignal} signal ends the listener on the document
-   * @param {() => void} [onClosed] after any menu closes
+   * @param {AbortSignal} signal removes the listener on the document
+   * @param {() => void} [onClosed] called after any menu closes
    */
   constructor(signal, onClosed = () => {}) {
     this.onClosed = onClosed;
@@ -59,7 +59,7 @@ export class Menus {
     }, { signal });
   }
 
-  /** Close the open menu and give focus back to its button. Whether there was one. */
+  /** Closes the open menu and returns focus to its button. Returns whether a menu was open. */
   closeOpen() {
     const open = this.open;
     if (!open) return false;
@@ -81,7 +81,7 @@ export class Menus {
       close: () => {
         list.hidden = true;
         button.setAttribute("aria-expanded", "false");
-        for (const sub of list.querySelectorAll(".menu-sub")) /** @type {HTMLElement} */ (sub).hidden = true; // closed again
+        for (const sub of list.querySelectorAll(".menu-sub")) /** @type {HTMLElement} */ (sub).hidden = true; // close submenus too
         for (const head of list.querySelectorAll("[aria-haspopup]")) head.setAttribute("aria-expanded", "false");
         if (this.open === entry) this.open = null;
         this.onClosed();
@@ -98,7 +98,7 @@ export class Menus {
       }
     });
     list.addEventListener("click", (event) => {
-      // a switch or a choice that shows its new state (data-stay) leaves the menu open
+      // a click on an item marked data-stay (a switch, or a choice that shows its new state) leaves the menu open
       if (event.target instanceof Element && event.target.closest("[data-stay]")) return;
       entry.close();
       button.focus();

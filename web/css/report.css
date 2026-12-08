@@ -1,7 +1,7 @@
-/* A page shown in a session without apps (web/js/core/report.js). Pages embed this stylesheet inline, byte for byte
-   with LF line endings.
-   The report's own policy and the page's both authorize it by its hash; the model's own stylesheets are never
-   kept. Reports use a light color scheme in either app theme. */
+/* The stylesheet for a page shown in a session without apps (web/js/core/report.js). Pages embed this stylesheet
+   inline, byte for byte, with LF line endings.
+   The report's own CSP and the CSP of the app page both allow it by its hash; the stylesheets in the model's HTML are
+   always removed. Reports use a light color scheme in either app theme. */
 :root { color-scheme: light; }
 html { background: #fff; color: #1c1b19; }
 body {

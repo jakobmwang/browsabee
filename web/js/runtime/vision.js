@@ -1,8 +1,8 @@
 // @ts-check
 /**
- * Images for a model that reads them: an image file, a PDF page or an app's screenshot, made small enough to send.
- * An image costs thousands of tokens in every request it is in, so it is sent in one step only: the step after it
- * came (core/openai.js IMAGE_STEPS); later steps get its src in its place.
+ * Images for a model that accepts them: an image file, a PDF page or an app's screenshot, scaled down to a size that
+ * can be sent. An image costs thousands of tokens in every request that contains it, so it is sent in one step only,
+ * the step after it arrived (core/openai.js IMAGE_STEPS); later steps get its src in its place.
  *
  * @typedef {import("../core/protocol.js").ImageRef} ImageRef
  */
@@ -12,9 +12,9 @@ const MAX_PIXELS = 2_600_000; // about 3,300 tokens for most vision models
 let ids = 0;
 
 /**
- * An image ready for a model: decoded, made smaller if it is larger than MAX_SIDE or MAX_PIXELS, and base64.
- * @param {ArrayBuffer} bytes @param {string} mime @param {string} label what it is, for people and the model
- * @param {string} src where it came from ("plan.pdf#page=2", "photo.jpg")
+ * An image prepared for a model: decoded, scaled down if it exceeds MAX_SIDE or MAX_PIXELS, and base64-encoded.
+ * @param {ArrayBuffer} bytes @param {string} mime @param {string} label a description of the image for the user and the
+ * model @param {string} src its source ("plan.pdf#page=2", "photo.jpg")
  * @returns {Promise<ImageRef>}
  */
 export async function makeImage(bytes, mime, label, src) {
@@ -32,7 +32,7 @@ export async function makeImage(bytes, mime, label, src) {
     h = Math.max(1, Math.round(height * scale));
     const canvas = new OffscreenCanvas(w, h);
     const context = /** @type {OffscreenCanvasRenderingContext2D} */ (canvas.getContext("2d"));
-    if (mime !== "image/jpeg") { // transparency on white, as a page shows it
+    if (mime !== "image/jpeg") { // transparent areas on white, as a page shows them
       context.fillStyle = "#fff";
       context.fillRect(0, 0, w, h);
     }
@@ -44,37 +44,10 @@ export async function makeImage(bytes, mime, label, src) {
     data: await base64(out), width: w, height: h };
 }
 
-/**
- * Whether an image shows nothing (an empty page): drawn small, all its pixels are near one colour.
- * @param {ArrayBuffer} bytes @param {string} mime
- */
-export async function looksBlank(bytes, mime) {
-  try {
-    const bitmap = await createImageBitmap(new Blob([bytes], { type: mime }));
-    const canvas = new OffscreenCanvas(48, 48);
-    const context = /** @type {OffscreenCanvasRenderingContext2D} */ (canvas.getContext("2d"));
-    context.fillStyle = "#fff";
-    context.fillRect(0, 0, 48, 48);
-    context.drawImage(bitmap, 0, 0, 48, 48);
-    bitmap.close();
-    const data = context.getImageData(0, 0, 48, 48).data;
-    let low = 255;
-    let high = 0;
-    for (let i = 0; i < data.length; i += 4) {
-      const value = (data[i] + data[i + 1] + data[i + 2]) / 3;
-      low = Math.min(low, value);
-      high = Math.max(high, value);
-    }
-    return high - low < 3;
-  } catch {
-    return false;
-  }
-}
-
 /** @param {Blob} blob @param {string} mime @returns {Promise<ImageBitmap | HTMLImageElement>} */
 async function decode(blob, mime) {
   if (mime !== "image/svg+xml") return createImageBitmap(blob);
-  const url = URL.createObjectURL(blob); // an SVG is drawn by an <img> (createImageBitmap does not take one)
+  const url = URL.createObjectURL(blob); // an SVG is decoded by an <img> (createImageBitmap does not accept one)
   try {
     const image = new Image();
     image.src = url;
@@ -96,7 +69,7 @@ function base64(blob) {
   });
 }
 
-/** An image as a data: address (for <img> and the model). @param {ImageRef} image */
+/** An image as a data: URL (for <img> and the model). @param {ImageRef} image */
 export function dataUrl(image) {
   return `data:${image.mime};base64,${image.data}`;
 }

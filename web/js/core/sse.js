@@ -1,10 +1,11 @@
 // @ts-check
 /**
- * Server-Sent Events, as model APIs stream their answers: text arrives in pieces that may split a line or an
- * event anywhere, and each complete event's data comes out once its blank line has arrived. Lines end with CRLF,
- * LF or CR; a line starting with a colon is a comment; "data:" lines of one event are joined with newlines. Only
- * the data matters here (model APIs do not use event names, ids or retry times). No DOM and no network: the
- * caller decodes the bytes (a TextDecoder with stream: true keeps characters split across chunks whole).
+ * A parser for Server-Sent Events, the format in which model APIs stream their responses. Text arrives in chunks that
+ * may split a line or an event at any position, and each complete event's data is returned once its terminating blank
+ * line has arrived. Lines end with CRLF, LF or CR; a line starting with a colon is a comment; the "data:" lines of one
+ * event are joined with newlines. Only the data is used here (model APIs do not use event names, ids or retry times).
+ * It uses no DOM and no network; the caller decodes the bytes (a TextDecoder with stream: true keeps characters that
+ * are split across chunks intact).
  */
 
 export class SseParser {
@@ -14,12 +15,12 @@ export class SseParser {
   #pendingCr = false;
 
   /**
-   * @param {string} text the next piece of the stream
-   * @returns {string[]} the data of every event this piece completed
+   * @param {string} text the next chunk of the stream
+   * @returns {string[]} the data of every event this chunk completed
    */
   push(text) {
-    if (!text) return []; // an empty piece (a character still being decoded) must not end a pending CR
-    if (this.#pendingCr && text.startsWith("\n")) text = text.slice(1); // the LF of a CRLF split across pieces
+    if (!text) return []; // an empty chunk (a character still being decoded) must not clear a pending CR
+    if (this.#pendingCr && text.startsWith("\n")) text = text.slice(1); // the LF of a CRLF split across chunks
     this.#pendingCr = false;
     this.#buffer += text;
     /** @type {string[]} */
@@ -43,7 +44,8 @@ export class SseParser {
   }
 
   /**
-   * The stream ended. An event without its blank line is incomplete and dropped, as the standard says.
+   * Called when the stream ends. An event without its terminating blank line is incomplete and is dropped, as the
+   * standard specifies.
    * @returns {boolean} whether anything was left unfinished
    */
   end() {
