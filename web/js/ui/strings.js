@@ -126,11 +126,9 @@ export const text = Object.freeze({
   writing: "The agent is writing…",
   askScripts: "Allow page scripts in this session?",
   askScriptsNote: "Interactive pages follow Web access, but can still contact external sites via browser navigation. Keep Off for sensitive data — static reports and agent calculations still work.",
-  permissionsAgent: "Agent",
-  permissionsPages: "Interactive pages",
-  webAccessNote: "Choose when the agent must ask before contacting a website.",
-  othersNote: "Let the agent read messages and files from your other sessions.",
-  scriptsNote: "Run interactive HTML and web pages. Page loads follow Web access, but browser navigation can still contact external sites — keep Off for sensitive data.",
+  webAccessNote: "Reach external websites. Ask first allows only the listed sites.",
+  othersNote: "Read messages and files from your other sessions.",
+  scriptsNote: "Run interactive HTML and web pages. External resources follow Web access, but browser navigation can still contact external sites. Keep Off for sensitive data.",
   scriptsAllowed: "Page scripts is set to On.",
 
   // Files a call read or wrote

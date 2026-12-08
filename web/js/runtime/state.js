@@ -58,18 +58,18 @@ export function told(before, now, store, session, restored = []) {
   const label = before ? changes(before, now) : [`Settings${count(Object.keys(now.files).length, "file")}`];
   const changed = (/** @type {keyof Told} */ key) => all || flat(before[key]) !== flat(now[key]);
   if (changed("date")) lines.push(`Date: ${now.date}.`);
-  if (changed("scripts")) lines.push(`Page scripts: ${now.scripts ? "On" : "Off"}.`);
   if (changed("allSites")) lines.push(`Web access: ${now.allSites ? "Always" : "Ask first"}.`);
   if (!now.allSites && (changed("allSites") || changed("sites"))) {
     const added = before && !before.allSites ? now.sites.filter((site) => !before.sites.includes(site)) : [];
     lines.push(`Allowed sites: ${now.sites.length ? now.sites.join(", ") : "none"}.${added.length ? ` The user allowed ${added.join(", ")}.` : ""}`);
   }
+  if (changed("scripts")) lines.push(`Page scripts: ${now.scripts ? "On" : "Off"}.`);
+  if (changed("others")) lines.push(`Read other sessions: ${now.others ? "On" : "Off"}.`);
   if (all ? now.credentials.length : changed("credentials")) {
     lines.push(now.credentials.length ? `Credentials:\n${now.credentials.map((c) => `- ${c}`).join("\n")}\nUse \`{{name}}\` in `
       + "place of the credential value in a request to a listed host. The value is filled in after the request leaves the sandbox, so you never see it."
       : "Credentials: none.");
   }
-  if (changed("others")) lines.push(`Read other sessions: ${now.others ? "Always" : "Ask first"}.`);
   const files = store.list(session);
   if (changed("files")) {
     lines.push(`Files: ${files.length ? files.slice(0, 200).map((f) => `${f.path} (${size(f.size)}${f.note ? `; ${f.note}` : ""})`).join(", ")
@@ -93,7 +93,6 @@ function changes(before, now) {
   const out = [];
   const gone = (/** @type {string[]} */ a, /** @type {string[]} */ b) => a.filter((x) => !b.includes(x));
   if (before.date !== now.date) out.push(now.date);
-  if (before.scripts !== now.scripts) out.push(`Page scripts: ${now.scripts ? "On" : "Off"}`);
   if (before.allSites !== now.allSites) out.push(`Web access: ${now.allSites ? "Always" : "Ask first"}`);
   else if (!now.allSites) {
     const added = gone(now.sites, before.sites);
@@ -101,6 +100,8 @@ function changes(before, now) {
     if (added.length) out.push(`Allowed ${names(added)}`);
     if (removed.length) out.push(`Removed ${names(removed)}`);
   }
+  if (before.scripts !== now.scripts) out.push(`Page scripts: ${now.scripts ? "On" : "Off"}`);
+  if (before.others !== now.others) out.push(`Read other sessions: ${now.others ? "On" : "Off"}`);
   const named = (/** @type {string[]} */ list) => list.map((c) => c.split(" ")[0]);
   const credAdded = gone(named(now.credentials), named(before.credentials));
   const credRemoved = gone(named(before.credentials), named(now.credentials));
@@ -109,7 +110,6 @@ function changes(before, now) {
   if (credAdded.length) out.push(cred("Added", credAdded));
   if (credRemoved.length) out.push(cred("Removed", credRemoved));
   if (!credAdded.length && !credRemoved.length && flat(before.credentials) !== flat(now.credentials)) out.push("Changed credentials");
-  if (before.others !== now.others) out.push(`Read other sessions: ${now.others ? "Always" : "Ask first"}`);
   const was = Object.keys(before.files);
   const is = Object.keys(now.files);
   const added = gone(is, was);

@@ -1,13 +1,14 @@
-// The shared search's settings, from the optional search.json next to server/ (without it there is no shared search):
+// The shared search's settings, from the optional search.json in the config folder (without it there is no shared
+// search):
 //   {"llama": "http://127.0.0.1:8090", "index": "search.sqlite", "sources": [{"name": "Shared", "path": "/data/shared"}]}
 // llama: the URL of llama-server with the embedding model (llama.mjs); index: the SQLite file, relative to the folder
 // of search.json (default search.sqlite); sources: the folders whose files are indexed, each under its own name.
 
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { configPath } from "../config.mjs";
 
-const FILE = fileURLToPath(new URL("../../search.json", import.meta.url));
+const FILE = configPath("search.json");
 
 /** @returns {{llama: string, index: string, sources: {name: string, path: string}[]} | null} */
 export function searchSettings() {

@@ -66,7 +66,7 @@ export const SYSTEM = [
   "  - `Off`: `show_file` displays documents, images, text files, and script-free HTML (styles, forms, and images stripped), and refuses HTML with scripts. `open_page` is refused. `read_url` returns static text only (if `render: true` and the page has scripts, it asks to allow `Page scripts`). Writing HTML files with `write_file` is always allowed.",
   "  - `On`: `show_file` and `open_page` run HTML/SVG apps with scripts and styles; `open_page` opens live URLs; `read_url` supports `render: true` (and auto-renders thin pages).",
   "- **Web access** (`Ask first` or `Always`): `Always` allows any public site; `Ask first` allows only the listed allowed sites (including sites the user names and credential hosts). Agent requests (`read_url`, `open_page`, `run_js` fetch/imports) to other sites show an Allow prompt unless declined; running pages follow the same rules (`open_page` reports blocked loads in `blocked_hosts`).",
-  "- **Read other sessions** (`Ask first` or `Always`): Controls whether `sessions` can read other sessions.",
+  "- **Read other sessions** (`Off` or `On`): Controls whether `sessions` can read other sessions.",
   "- **Requesting permission**: If a task needs a permission that is off, make the relevant call once (`open_page`, `read_url`, `show_file`, `run_js` fetch/import, or `sessions`). If the refusal says the user was asked to allow it, explain what is needed and stop. If a site was declined (\"Do not retry it\"), do not call it again.",
   "",
   "## How to work",
@@ -936,7 +936,7 @@ export function browserTools({ store, session, sandbox, panel, search = null, vi
     return { content: `${image.label}: ${image.width}×${image.height} px.`, images: [image] };
   });
 
-  const OTHERS_OFF = "Read other sessions is set to Ask first. The user has been asked to allow it. If you need other sessions, tell the user and stop.";
+  const OTHERS_OFF = "Read other sessions is set to Off. The user has been asked to allow it. If you need other sessions, tell the user and stop.";
   /**
    * Whether this session may read the other sessions now, by the records currently stored in the database: "off",
    * "changed" (one of the given sessions was deleted), or "ok". @param {Set<string>} ids

@@ -704,9 +704,10 @@ class App {
     this.sessionToasts = new Set();
     if (this.rulesChannel) this.rulesChannel.onmessage = ({ data }) => void this.#rulesElsewhere(data ?? {});
     // The permissions of the session's agent: a button beside the model, for this session only.
-    this.permissionsPanel = el("div", { class: "ui-context-panel ui-permissions-panel", id: "ui-permissions", popover: "auto" });
+    this.permissionsPanel = el("div", { class: "ui-context-panel ui-permissions-panel", id: "ui-permissions", popover: "auto",
+      "aria-label": "Permissions" });
     // one icon per permission for its current state, blue when on (On, Always); the button's title and label state it
-    this.permissionIcons = { scripts: icon("play"), allSites: icon("globe"), others: icon("book") };
+    this.permissionIcons = { allSites: icon("globe"), scripts: icon("play"), others: icon("book") };
     this.permissionsButton = el("button", { type: "button", class: "ui-model ui-permissions", popovertarget: "ui-permissions" },
       el("span", { class: "ui-permission-icons" }, ...Object.values(this.permissionIcons)),
       el("span", { class: "ui-caret", "aria-hidden": "true" }, "▾"));
@@ -1275,7 +1276,7 @@ class App {
   #drawPermissions() {
     const rules = this.#rules(this.session);
     for (const [key, node] of Object.entries(this.permissionIcons)) node.classList.toggle("is-on", rules[/** @type {"scripts" | "allSites" | "others"} */ (key)]);
-    const said = `Permissions — Page scripts: ${rules.scripts ? "On" : "Off"}, Web access: ${rules.allSites ? "Always" : "Ask first"}, Read other sessions: ${rules.others ? "Always" : "Ask first"}`;
+    const said = `Permissions — Web access: ${rules.allSites ? "Always" : "Ask first"}, Page scripts: ${rules.scripts ? "On" : "Off"}, Read other sessions: ${rules.others ? "On" : "Off"}`;
     if (this.permissionsButton.title !== said) {
       this.permissionsButton.title = said;
       this.permissionsButton.setAttribute("aria-label", said);
@@ -1286,9 +1287,9 @@ class App {
   }
 
   /**
-   * Fills the permissions panel in two groups, the agent's (Web access, Read other sessions) and the interactive pages'
-   * (Page scripts): each permission with its icon and its two choices side by side, the current one marked (blue when
-   * on), and a line under it; Web also with the session's sites while it is set to Ask first.
+   * Fills the permissions panel (Web access, Page scripts, Read other sessions): each permission with its icon and its
+   * two choices side by side, the current one marked (blue when on), and a line under it; Web also with the session's
+   * sites while it is set to Ask first.
    */
   #fillPermissions() {
     const session = this.session;
@@ -1309,8 +1310,6 @@ class App {
           return pick;
         })), el("p", { class: "ui-permission-note", id }, note));
     };
-    const group = (/** @type {string} */ name, /** @type {HTMLElement[]} */ rows) =>
-      el("section", { class: "ui-permission-group", "aria-label": name }, el("h3", { class: "ui-permission-group-name" }, name), ...rows);
     // when the panel is redrawn after a choice here, the focus stays on the chosen button (keyboard use)
     const focusOn = /** @type {HTMLElement | null} */ (document.activeElement)?.closest?.(".ui-permissions-panel")
       ? /** @type {HTMLElement} */ (document.activeElement).dataset.permission ?? null : null;
@@ -1323,10 +1322,9 @@ class App {
       this.#sitesDialog(session);
     });
     this.permissionsPanel.replaceChildren(
-      group(text.permissionsAgent, [
-        row("Web access", "allSites", ["Ask first", "Always"], "globe", text.webAccessNote, sites),
-        row("Read other sessions", "others", ["Ask first", "Always"], "book", text.othersNote)]),
-      group(text.permissionsPages, [row("Page scripts", "scripts", ["Off", "On"], "play", text.scriptsNote)]));
+      row("Web access", "allSites", ["Ask first", "Always"], "globe", text.webAccessNote, sites),
+      row("Page scripts", "scripts", ["Off", "On"], "play", text.scriptsNote),
+      row("Read other sessions", "others", ["Off", "On"], "book", text.othersNote));
     if (focusOn) /** @type {HTMLElement | null} */ (this.permissionsPanel.querySelector(`[data-permission="${CSS.escape(focusOn)}"]`))?.focus();
   }
 
@@ -2001,9 +1999,9 @@ class App {
       { name: "clear", bare: true, description: "Clear context in this session" },
       { name: "new", bare: true, description: "Start a new session" },
       { name: "compact", arg: true, description: "Summarize earlier messages to free context" },
-      { name: "scripts", description: rules.scripts ? "Turn Page scripts off" : "Turn Page scripts on" },
       { name: "web", description: rules.allSites ? "Set Web access to Ask first" : "Set Web access to Always" },
-      { name: "read", alias: "sessions", description: rules.others ? "Set Read other sessions to Ask first" : "Set Read other sessions to Always" },
+      { name: "scripts", description: rules.scripts ? "Turn Page scripts off" : "Turn Page scripts on" },
+      { name: "read", alias: "sessions", description: rules.others ? "Turn Read other sessions off" : "Turn Read other sessions on" },
     ];
   }
 
@@ -2051,13 +2049,19 @@ class App {
       toast(next ? "Page scripts: On" : "Page scripts: Off");
       return;
     }
-    const key = name === "web" ? "allSites" : "others";
-    const next = word === "" ? !rules[key] : ["always", "on"].includes(word) ? true : ["ask", "off"].includes(word) ? false : null;
-    if (next === null) return void toast(name === "web" ? "Usage: /web [always|ask]" : "Usage: /read [always|ask]");
-    await this.#changeRules(session, { [key]: next });
+    if (name === "web") {
+      const next = word === "" ? !rules.allSites : ["always", "on"].includes(word) ? true : ["ask", "off"].includes(word) ? false : null;
+      if (next === null) return void toast("Usage: /web [always|ask]");
+      await this.#changeRules(session, { allSites: next });
+      taken();
+      toast(next ? "Web access: Always" : "Web access: Ask first");
+      return;
+    }
+    const next = word === "" ? !rules.others : word === "on" ? true : word === "off" ? false : null;
+    if (next === null) return void toast("Usage: /read [on|off]");
+    await this.#changeRules(session, { others: next });
     taken();
-    if (name === "web") toast(next ? "Web access: Always" : "Web access: Ask first");
-    else toast(next ? "Read other sessions: Always" : "Read other sessions: Ask first");
+    toast(next ? "Read other sessions: On" : "Read other sessions: Off");
   }
 
   /**
@@ -2287,7 +2291,7 @@ class App {
     if (session.asksOthers) {
       others.set("others", { says: ["Allow reading other sessions?"],
         allow: () => void this.#allow(session, ["others"], () => this.#changeRules(session, { others: true }),
-          () => this.#rules(session).others, "Read other sessions is set to Always."),
+          () => this.#rules(session).others, "Read other sessions is set to On."),
         ignore: () => { session.asksOthers = false; } });
     }
     if (session.asksScripts) {

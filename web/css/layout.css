@@ -555,13 +555,10 @@
   .ui-model-pick .ui-note { overflow-wrap: anywhere; }
   .ui-model-row.is-current .ui-model-name::after { content: "\00a0✓"; color: var(--accent); font-weight: 600; }
   .ui-page { background: #fff; }
-  /* The Permissions menu beside the model menu: two groups (the agent's, the interactive pages'), each permission with
-     its two choices and a line under it; the active choice is marked (✓, bold) */
+  /* The Permissions menu beside the model menu: each permission with its two choices and a line under it; the active
+     choice is marked (✓, bold) */
   .ui-permissions-panel { width: min(28rem, calc(100vw - 2rem)); max-height: calc(100dvh - 16px); overflow-y: auto;
     padding-block: var(--space-1); }
-  .ui-permission-group + .ui-permission-group { margin-top: var(--space-1); border-top: 1px solid var(--line); }
-  .ui-permission-group-name { margin: 6px 0 0; padding-inline: 10px 4px; font-size: 0.6875rem; font-weight: 600;
-    letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
   .ui-permission-note { flex-basis: 100%; margin: 0; padding-left: calc(14px + var(--space-2)); color: var(--muted);
     font-size: 0.8125rem; line-height: 1.4; }
   .ui-permission { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--space-2); padding: 5px 4px 6px 10px; font-size: 0.9375rem; }

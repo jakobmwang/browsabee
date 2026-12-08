@@ -4,13 +4,15 @@
 // relay to the internet, and a relay for a new tool is added as a file in relays/ that exports {paths, maxBody, handle}.
 // Everything the user creates and configures, including their model and its API key, is stored in their own browser.
 //
-//   node server/serve.mjs            HOST (default 127.0.0.1) and PORT (default 8080) from the environment
+//   node server/serve.mjs            HOST (default 127.0.0.1), PORT (default 8080) and CONFIG_DIR (default config/)
+//                                    from the environment
 
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, statSync, createReadStream } from "node:fs";
 import http from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { configPath } from "./config.mjs";
 import { publicPresets } from "./presets.mjs";
 
 const WEB = resolve(fileURLToPath(new URL("../web/", import.meta.url)));
@@ -148,7 +150,7 @@ const ARRIVED = 'parent.postMessage({ frameApp: 1, type: "arrived", url: locatio
 const ARRIVED_CSP = ["default-src 'none'", `script-src 'sha256-${createHash("sha256").update(ARRIVED).digest("base64")}'`,
   "base-uri 'none'", "form-action 'none'", "frame-ancestors 'self'"].join("; ");
 
-// The page's name and logo, from the optional site.json next to server/, read on each request:
+// The page's name and logo, from the optional site.json in the config folder, read on each request:
 //   {"name": "...", "logo": "https://... or a path", "show_name": 1, "show_logo": 1}
 // The name goes into <title>; name and logo are set on <html> (data-* attributes) for the corner above New
 // (web/js/ui/rail.js).
@@ -156,7 +158,7 @@ const DEFAULT_NAME = "agent-limited";
 function site() {
   let given = {};
   try {
-    given = JSON.parse(readFileSync(new URL("../site.json", import.meta.url), "utf8")) ?? {};
+    given = JSON.parse(readFileSync(configPath("site.json"), "utf8")) ?? {};
   } catch { /* no file: the defaults apply */ }
   const name = typeof given.name === "string" && given.name.trim() ? given.name.trim().slice(0, 80) : DEFAULT_NAME;
   let logo = "";

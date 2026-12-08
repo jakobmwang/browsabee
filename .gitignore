@@ -1,4 +1,8 @@
 .env
+config/models.json
+config/site.json
+config/search.json
+config/search.sqlite*
 models.json
 search.json
 search.sqlite*

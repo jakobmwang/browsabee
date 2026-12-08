@@ -1,4 +1,4 @@
-// The models an installation offers to all users (the optional models.json next to server/, set up by the operator):
+// The models an installation offers to all users (the optional models.json in the config folder, set up by the operator):
 // each model's URL, its capabilities, and, for a model all users may use without their own key, its key. The key stays
 // on the server. The page references the model by its id (X-Model-Preset), and the model relay adds the key to the
 // request. Every other model, and every key a user has, is stored in their own browser. The file is read on each
@@ -17,6 +17,7 @@
 // go to <url>/chat/completions.
 
 import { readFileSync } from "node:fs";
+import { configPath } from "./config.mjs";
 
 /** @returns {{id: string, name: string, url: string, model: string, key: string, context?: number, vision?: boolean,
  *             note?: string, effort?: {field: string, values: string[], default?: string}, api?: "responses",
@@ -24,7 +25,7 @@ import { readFileSync } from "node:fs";
 export function presets() {
   let list;
   try {
-    list = JSON.parse(readFileSync(new URL("../models.json", import.meta.url), "utf8"));
+    list = JSON.parse(readFileSync(configPath("models.json"), "utf8"));
   } catch {
     return []; // no file: users connect models themselves
   }

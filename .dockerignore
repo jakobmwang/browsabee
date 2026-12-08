@@ -1,0 +1,15 @@
+.git
+.env
+.env.*
+!.env.example
+config
+models.json
+search.json
+search.sqlite*
+CLAUDE.md
+web/vendor
+.claude
+.codex
+.agents
+.aws
+**/*.bak
